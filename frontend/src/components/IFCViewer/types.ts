@@ -1,6 +1,7 @@
 export interface PropertySetView {
   name: string;
   properties: { name: string; value: any }[];
+  scope?: 'instance' | 'type';
 }
 
 export interface SelectedEntity {
@@ -15,7 +16,16 @@ export interface SelectedEntity {
   area: number | null;
   objectType: string;
   tag: string;
-  ownerHistory: { creationDate: string; owningUser: string; owningApplication: string } | null;
+  ownerHistory: {
+    creationDate: string;
+    owningUser: string;
+    owningApplication: string;
+    changeAction?: string;
+    lastModifiedDate?: string;
+    lastModifyingUser?: string;
+    lastModifyingApplication?: string;
+    state?: string;
+  } | null;
   materials: string[];
   loadingDetails: boolean;
 }

@@ -17,6 +17,9 @@ import routerModules, { projectModulesRouter } from './routes/modules.routes.js'
 import routerIfcSpecialties, { projectIfcDocumentsRouter } from './routes/metrados/ifc-documents.routes.js';
 import routerIfcClassification from './routes/metrados/ifc-classification.routes.js';
 import routerElementoConjunto from './routes/metrados/elemento-conjunto.routes.js';
+import routerProduccion from './routes/produccion.routes.js';
+import routerCostos from './routes/costos.routes.js';
+import routerPlanos from './routes/planos.routes.js';
 import { warehouseStyleRouter, model3DAssetUploadRouter, projectAlmacenRouter } from './routes/almacen/index.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { recoverStaleProcessingRows } from './services/metrados/ifc-processing-runner.js';
@@ -44,7 +47,14 @@ app.set('trust proxy', 1);
 app.use(pinoHttp({ logger }));
 
 app.use(corsConfig);
-app.use(express.json());
+const standardJsonParser = express.json();
+app.use((req, res, next) => {
+    if (req.path.startsWith('/api/projects/') && req.path.includes('/costos/')) {
+        next();
+        return;
+    }
+    standardJsonParser(req, res, next);
+});
 app.use(express.urlencoded({extended: false}));
 
 // Público a propósito, SIN requireAuth — pero OJO: monta PUBLIC_UPLOADS_DIR
@@ -70,6 +80,9 @@ app.use('/api/projects', routerFiles );
 app.use('/api/files', fileContentRouter );
 app.use('/api/projects', routerIfcMetrados );
 app.use('/api/ifc-files', ifcFilesRouter );
+app.use('/api/ifc-files', routerProduccion );
+app.use('/api/projects', routerCostos );
+app.use('/api/projects', routerPlanos );
 app.use('/api/templates', routerTemplates );
 app.use('/api/modules', routerModules );
 app.use('/api/projects', projectModulesRouter );

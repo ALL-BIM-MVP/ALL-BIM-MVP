@@ -88,9 +88,9 @@ def extraer_valor_propiedad(psets, property_set, property_name):
     """Fase 4 (clasificación manual, ver classify.clasificar_elementos_manual)
     — lee el valor CRUDO (sin uppercase, sin pasar por el fallback de
     texto de extraer_metrados_revit_completo) de una propiedad puntual,
-    identificada por su nombre EXACTO tal cual lo escribió el usuario al
-    configurar el proyecto (ej. "CSRT-Partida1") — nunca se reconstruye
-    por patrón/prefijo, se busca literal.
+    identificada por su nombre tal cual lo escribió el usuario al configurar
+    el proyecto (ej. "CSRT-Partida1") — la comparación ignora mayúsculas y
+    minúsculas, pero nunca se reconstruye por patrón/prefijo.
 
     property_set: si viene ("" no cuenta, se trata como "cualquiera"),
     restringe la búsqueda a ESE IfcPropertySet puntual — si no, recorre
@@ -101,14 +101,26 @@ def extraer_valor_propiedad(psets, property_set, property_name):
     "el usuario lo puso"."""
     if not property_name:
         return None
+
+    nombre_buscado = str(property_name).casefold()
+
+    def buscar_en_props(props):
+        for nombre, valor in props.items():
+            if str(nombre).casefold() == nombre_buscado:
+                return valor if valor not in (None, "") else None
+        return None
+
     if property_set:
-        valor = psets.get(property_set, {}).get(property_name)
-        return valor if valor not in (None, "") else None
+        conjunto_buscado = str(property_set).casefold()
+        for nombre_conjunto, props in psets.items():
+            if str(nombre_conjunto).casefold() == conjunto_buscado:
+                return buscar_en_props(props)
+        return None
+
     for props in psets.values():
-        if property_name in props:
-            valor = props[property_name]
-            if valor not in (None, ""):
-                return valor
+        valor = buscar_en_props(props)
+        if valor is not None:
+            return valor
     return None
 
 

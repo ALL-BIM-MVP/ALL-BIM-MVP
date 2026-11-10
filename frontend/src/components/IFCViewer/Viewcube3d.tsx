@@ -217,7 +217,7 @@ const ViewCube3D: React.FC<ViewCube3DProps> = ({ onSelect, anchorRef, rightOffse
                   top: 0,
                   transform: face.transform,
                   background: isHovered
-                    ? 'linear-gradient(135deg, #4f9cf9, #0056b3)'
+                    ? 'linear-gradient(135deg, rgba(220, 235, 248, 0.82), rgba(160, 194, 222, 0.82))'
                     : 'linear-gradient(135deg, #ffffff, #d8dee6)',
                   border: '1px solid rgba(0,0,0,0.25)',
                   boxShadow: '0 3px 6px rgba(0,0,0,0.25)',
@@ -227,7 +227,7 @@ const ViewCube3D: React.FC<ViewCube3DProps> = ({ onSelect, anchorRef, rightOffse
                   fontSize: 8.5,
                   fontWeight: 700,
                   letterSpacing: '0.03em',
-                  color: isHovered ? '#ffffff' : '#5b6472',
+                  color: isHovered ? '#36536d' : '#5b6472',
                   cursor: 'pointer',
                   transition: 'background 0.15s ease, color 0.15s ease',
                   backfaceVisibility: 'hidden',
@@ -270,7 +270,7 @@ const ViewCube3D: React.FC<ViewCube3DProps> = ({ onSelect, anchorRef, rightOffse
                       height: CORNER_SIZE,
                       transform: FACE_ROTATE[dir](CORNER_HALF),
                       background: isHovered
-                        ? 'linear-gradient(135deg, #4f9cf9, #0056b3)'
+                        ? 'linear-gradient(135deg, rgba(220, 235, 248, 0.82), rgba(160, 194, 222, 0.82))'
                         : 'linear-gradient(135deg, #ffffff, #d8dee6)',
                       border: '1px solid rgba(0,0,0,0.12)',
                       opacity: isHovered ? 1 : 0.75,

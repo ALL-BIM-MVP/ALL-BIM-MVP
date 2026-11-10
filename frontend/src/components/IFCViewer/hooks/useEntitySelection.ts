@@ -14,6 +14,10 @@ function getDisciplineFromType(typeName: string): string {
 
 interface ScreenPos { x: number; y: number; }
 
+interface GroupSelectionOptions {
+  showPopup?: boolean;
+}
+
 export function useEntitySelection(
   rendererRef: React.RefObject<any>,
   storeRef: React.RefObject<any>
@@ -36,13 +40,17 @@ export function useEntitySelection(
     const mySeq = ++requestSeqRef.current;
 
     let anchorPoint = point;
-    if (!anchorPoint) {
-      renderer.flyToElement?.(expressId);
-      renderer.showElementMarker?.(expressId);
-      anchorPoint = renderer.getElementCenter?.(expressId) ?? undefined;
-    } else {
-      renderer.clearElementMarker?.();
+    // Cada selección establece el centro de órbita en el elemento completo,
+    // incluso cuando el click ya trae un punto de impacto. Solo se cambia
+    // el objetivo de la cámara: se conserva la distancia actual para no
+    // hacer zoom al seleccionar.
+    const elementCenter = renderer.getElementCenter?.(expressId);
+    if (elementCenter) {
+      renderer.getCamera?.()?.setOrbitTargetSmooth?.(elementCenter.x, elementCenter.y, elementCenter.z);
     }
+    // La selección se mantiene mediante el resaltado del elemento y el
+    // panel de propiedades; no mostramos una caja 3D adicional alrededor.
+    anchorPoint = elementCenter ?? anchorPoint;
     renderer.requestRender?.();
 
     selectedPointRef.current = anchorPoint ?? null;
@@ -100,7 +108,7 @@ export function useEntitySelection(
   }, [rendererRef, showEntityDetails]);
 
   
-  const selectGroupInViewer = useCallback(async (expressIds: number[]) => {
+  const selectGroupInViewer = useCallback(async (expressIds: number[], options?: GroupSelectionOptions) => {
     if (expressIds.length === 0) return;
   
     try {
@@ -110,6 +118,19 @@ export function useEntitySelection(
       rendererRef.current?.setSelection?.(expressIds);
     }
     
+    if (options?.showPopup === false) {
+      // La selección desde una tabla solo debe resaltar el grupo: no abre el
+      // panel de acciones ni deja el marcador del elemento seleccionado.
+      requestSeqRef.current += 1;
+      setSelectedEntity(null);
+      setPopupVisible(false);
+      setPopupScreenPos(null);
+      selectedPointRef.current = null;
+      rendererRef.current?.clearElementMarker?.();
+      rendererRef.current?.requestRender?.();
+      return;
+    }
+
     await showEntityDetails(expressIds[0]);
   }, [rendererRef, showEntityDetails]);
 

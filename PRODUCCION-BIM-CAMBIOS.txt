@@ -1,0 +1,173 @@
+MODULO PRODUCCION BIM — CAMBIOS Y UBICACIONES
+=============================================
+
+Proyecto:
+C:\ALL BIM\ALL-BIM-MVP
+
+FUNCIONAMIENTO
+--------------
+- Producción muestra el modelo IFC completo y una tabla agrupada por el
+  valor de Partida. Los encabezados son Partida, Descripción de partida,
+  Fecha Fin y Fecha Inicio.
+- El menú del encabezado Partida filtra por Partida1 a Partida7. Al elegir
+  un grupo, el visor aísla los elementos asociados a ese grupo. Al quitar
+  el filtro, vuelve a mostrarse el modelo completo.
+- Cada elemento puede tener varias partidas; cada combinación
+  Elemento–Partida conserva sus propias fechas.
+- Al seleccionar un elemento en el 3D, la tabla se limita a sus filas,
+  expande el grupo y desplaza la vista hasta la ubicación correspondiente.
+  Ctrl+clic permite agregar o quitar más elementos de la selección.
+- Las fechas de los dos campos superiores se pueden aplicar en bloque a
+  los elementos seleccionados, solo para la Partida filtrada. Se requiere
+  elegir una Partida1–Partida7 antes de editar o aplicar fechas.
+- Las fechas se validan y se guardan como texto AAAAMMDD con las claves
+  exactas que corresponden al prefijo y número del grupo.
+- «Descargar» guarda en PostgreSQL las filas modificadas que tengan ambas
+  fechas; no genera un archivo. Las fechas web permanecen visibles hasta
+  que se procesa una versión IFC más nueva. Esa versión más reciente manda
+  y actualiza los valores vigentes que se muestran en la tabla.
+- El historial registra únicamente cambios reales, conservando valores
+  anteriores y nuevos, elemento, partida, origen, usuario y hora.
+
+
+1. TARJETA Y ENTRADA AL MODULO
+------------------------------
+frontend/src/constants/modulos.ts
+  Agrega la tarjeta «PRODUCCIÓN BIM» y su icono Factory.
+
+frontend/src/pages/DashboardProjects.tsx
+  Añade la ruta/pestaña «produccion», muestra la pantalla al elegir la
+  tarjeta y mantiene el módulo al recargar la URL.
+
+frontend/src/types/project.types.ts
+  Amplía ModuleCode y TabType para incluir «produccion».
+
+
+2. PANTALLA, TABLA Y SELECCION 3D
+---------------------------------
+frontend/src/components/tabs/ProduccionTab.tsx
+  Tabla agrupable/filtrable, fechas por elemento y grupo, selección 3D,
+  aislamiento del grupo filtrado, edición individual y masiva, búsqueda,
+  sincronización y guardado desde «Descargar».
+
+frontend/src/components/IFCViewer/IFCViewer.tsx
+  Expone selección múltiple opcional para Producción, sin cambiar el
+  comportamiento del visor en los demás módulos.
+
+frontend/src/components/IFCViewer/hooks/useIfcModel.ts
+frontend/src/components/IFCViewer/hooks/useCameraControls.ts
+frontend/src/components/IFCViewer/hooks/useFragmentsSelection.ts
+  Implementan Ctrl+clic y notifican los GlobalId seleccionados en los dos
+  caminos de carga del visor.
+
+frontend/src/services/produccion.service.ts
+  Contratos y llamadas autenticadas para consultar elementos, guardar
+  cambios y consultar los parámetros vigentes para el plugin.
+
+
+3. API Y LOGICA DEL BACKEND
+---------------------------
+backend/src/routes/produccion.routes.ts
+  Endpoints autenticados:
+    GET  /api/ifc-files/:ifcFileId/produccion/pending
+    POST /api/ifc-files/:ifcFileId/produccion/executions
+    GET  /api/ifc-files/:ifcFileId/produccion/executions
+
+backend/src/controllers/produccion.controller.ts
+  Valida parámetros y cuerpos de las solicitudes y entrega respuestas JSON.
+
+backend/src/services/produccion.service.ts
+  Detecta prefijos en los nombres de propiedades del IFC y grupos numerados
+  del 1 al 7. Devuelve todos los elementos con partida, incluso si el IFC
+  ya contiene fechas; guarda ejecuciones, reconcilia versiones IFC y arma
+  la respuesta JSON del plugin.
+
+backend/src/schemas/produccion.schema.ts
+  Valida fechas reales AAAAMMDD, grupos 1–7, prefijo e inicio anterior o
+  igual al fin. Permite el mismo GlobalId en grupos distintos y rechaza
+  duplicar una combinación Elemento–Partida en una solicitud.
+
+backend/src/models/errors/produccion.errors.ts
+  Errores explícitos para IFC no disponible, parámetros ausentes y
+  elementos que no pertenecen al modelo.
+
+backend/src/index.ts
+  Monta las rutas de Producción bajo /api/ifc-files.
+
+
+4. NOMBRES DE PARAMETROS Y CONTRATO PARA REVIT
+----------------------------------------------
+El módulo reconoce, para cada grupo N del 1 al 7, propiedades con un
+prefijo común detectado desde el IFC:
+  {Prefijo}-PartidaN
+  {Prefijo}-DescripcionPartidaN
+  {Prefijo}-FechaInicioN
+  {Prefijo}-FechaFinN
+
+Por ejemplo, para el grupo 2: CSRT-Partida2, CSRT-DescripcionPartida2,
+CSRT-FechaInicio2 y CSRT-FechaFin2.
+
+El Element ID numérico se obtiene de IFC.Tag y expressId se usa para
+localizar el elemento en el visor. GlobalId se conserva para desambiguar.
+
+GET /api/ifc-files/{ifcFileId}/produccion/executions devuelve ejecuciones
+completas con sus nombres de parámetro exactos:
+
+{
+  "elements": [
+    {
+      "elementId": 1530303,
+      "globalId": "3yg22vFvb6yvTZCSSqyYpG",
+      "groupIndex": 2,
+      "parametros": {
+        "CSRT-FechaInicio2": "20260512",
+        "CSRT-FechaFin2": "20260626"
+      }
+    }
+  ]
+}
+
+El plugin de Revit todavía no forma parte de este proyecto. Cuando se
+desarrolle, deberá consultar ese endpoint autenticándose con el mecanismo
+del sistema y buscar por Element ID/GlobalId.
+
+
+5. BASE DE DATOS, HISTORIAL Y PERMISOS
+--------------------------------------
+database/schema.sql
+  Define production_element_executions por documento IFC, GlobalId y
+  grupo numerado. Guarda prefijo, parámetros JSONB, origen y última
+  actualización.
+  Define production_execution_history para los cambios reales, con valores
+  anterior/nuevo, origen (web o IFC), usuario y fecha.
+
+database/migrations/20261005_produccion_por_partida.sql
+  Migra la tabla existente y conserva los 12 registros previamente
+  guardados, asignándolos al grupo 1 con prefijo ALB.
+
+database/system-data.sql
+  Activa el módulo Producción y crea roles Administrador, Editor y
+  Visualizador con los permisos correspondientes.
+
+La migración se ejecutó en la base Docker existente. El IFC más reciente
+se usa como vigente al procesar una nueva versión; los cambios web previos
+se mantienen mientras no exista una versión IFC exportada después de esos
+cambios.
+
+
+6. PRUEBAS
+----------
+backend/tests/produccion.schema.test.js
+  Comprueba fechas válidas e imposibles, orden, prefijos variables,
+  grupos hasta el 7 y duplicados por Elemento–Partida.
+
+Validaciones realizadas:
+- Build TypeScript del backend Docker: correcto.
+- Pruebas del backend: 228 aprobadas, 0 fallidas.
+- Type-check explícito de los componentes y sus imports: correcto.
+- Build Docker del frontend: correcto.
+- Prueba de escritura e historial dentro de una transacción revertida:
+  correcta; no dejó registros de prueba.
+- Consulta del IFC vigente: 2381 filas Elemento–Partida.
+- Migración: los 12 registros existentes se conservaron.
+- Frontend servido por Docker: HTTP 200 en http://localhost:5173.

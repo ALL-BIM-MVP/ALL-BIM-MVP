@@ -1,0 +1,129 @@
+COSTOS BIM - UBICACION DE LOS CAMBIOS
+=====================================
+
+Proyecto: ALL-BIM-MVP
+Ruta: C:\ALL BIM\ALL-BIM-MVP
+
+RESUMEN
+-------
+Se incorporo el modulo COSTOS BIM para trabajar el consolidado basado en
+la hoja 1.ConsolidadoMetradosYValores. Incluye presupuesto, fuentes VPR y
+VPR_SAnt, calculos del consolidado, seleccion de elementos IFC, guardado
+por contrato y fecha de corte, cierres y auditoria.
+
+ARCHIVOS DEL FRONTEND
+---------------------
+
+frontend\src\components\tabs\CostosTab.tsx
+  Pantalla de COSTOS BIM: tabla A-Y, ingreso/pegado del presupuesto,
+  carga de metrados, calculos, clasificacion manual, comentarios,
+  seleccion de elementos en tabla y visor 3D, guardado y cierres.
+
+frontend\src\services\costos.service.ts
+  Tipos y llamadas HTTP del frontend para presupuestos, IFC y
+  consolidaciones.
+
+frontend\src\pages\DashboardProjects.tsx
+  Agrega COSTOS BIM al tablero del proyecto y permite abrir/restaurar
+  la pestaña.
+
+frontend\src\types\project.types.ts
+  Agrega el codigo de modulo y tipo de pestana "costos".
+
+frontend\src\components\IFCViewer\IFCViewer.tsx
+  Notifica cuando el visor esta listo para sincronizar las selecciones.
+
+ARCHIVOS DEL BACKEND
+--------------------
+
+backend\src\schemas\costos.schema.ts
+  Validacion de datos de entrada de COSTOS BIM.
+
+backend\src\models\errors\costos.errors.ts
+  Errores de dominio del modulo.
+
+backend\src\routes\costos.routes.ts
+  Rutas HTTP del modulo.
+
+backend\src\controllers\costos.controller.ts
+  Controladores de las rutas.
+
+backend\src\services\costos.service.ts
+  Consultas IFC, extraccion de propiedades, deteccion de GlobalId
+  duplicados, permisos, persistencia, snapshots y auditoria.
+
+backend\src\index.ts
+  Monta las rutas y configura el limite JSON especifico de COSTOS BIM.
+
+BASE DE DATOS
+-------------
+
+database\schema.sql
+  Incluye las tablas para instalaciones nuevas.
+
+database\system-data.sql
+  Activa COSTOS BIM y configura roles/permisos para instalaciones nuevas.
+
+database\migrations\20261005_costos_bim.sql
+  Migracion aditiva para instalaciones existentes. Esta migracion se
+  ejecuto en la base de datos del Docker Compose activo.
+
+PRUEBAS
+-------
+
+backend\tests\costos.schema.test.js
+  Pruebas de validacion de presupuesto, fecha de corte, consulta IFC y
+  motivo para reabrir un cierre.
+
+RESULTADO DE VALIDACION
+-----------------------
+
+- Build de Docker del frontend y backend: completado.
+- Pruebas backend: 233 aprobadas, 0 fallidas.
+- Migracion de COSTOS BIM: aplicada.
+- Contenedores backend y frontend: recreados y en ejecucion.
+- Frontend en http://localhost:5173: HTTP 200.
+
+AJUSTE DE IMPORTES Y FILAS TITULO
+---------------------------------
+
+frontend\src\components\tabs\CostosTab.tsx
+  La lectura de precios y parciales acepta importes con simbolos de
+  moneda y separadores decimales/millares habituales. La columna G usa
+  el parcial pegado cuando existe y calcula cantidad por precio solo
+  cuando el parcial esta vacio. Las filas clasificadas como TITULO
+  muestran vacias sus celdas numericas y no se incluyen en los totales.
+  La importacion avisa si un importe no se puede interpretar.
+  La tabla muestra una fila superior de encabezados agrupados que sigue
+  las secciones de la hoja Excel: Presupuesto Contractual, Metrados
+  Actuales de Modelo, Valores Acumulados Actuales, Comprobaciones,
+  metrados anteriores de consolidado/modelo y valorizacion anterior
+  aprobada por Costos. Los nombres completos de las columnas siguen los
+  encabezados de la fila 8 del Excel, con colores y separadores por grupo.
+  Los formularios para pegar VPR actual y VPR_SAnt tienen un boton
+  "Cargar filas"; valida que existan filas con partida y solo entonces
+  incorpora esos datos a los calculos.
+  El lector de VPR reconoce el codigo de Partida y calcula los indices
+  relativos; asi admite tanto el rango completo A-M como los rangos
+  copiados desde la columna C o desde A y C-M. Metrado, fechas y
+  aprobacion se toman de las columnas relativas correspondientes. Las
+  partidas se comparan sin distinguir mayusculas/minusculas y el aviso
+  de carga informa cuantas coinciden con el presupuesto.
+  La deteccion de Partida evita confundir Element ID decimales con
+  codigos de partida numericos.
+  Se suavizaron los colores de todos los grupos, especialmente el azul
+  de "Metrados actuales de modelo".
+  El visor ya no muestra la tabla de detalle debajo del 3D: el espacio
+  se reserva para el modelo. Al seleccionar una celda, se resaltan solo
+  los elementos de VPR que contribuyen a esa metrica. En O (VGA-VAL) se
+  seleccionan elementos con Fecha Fin y sin Fecha de Aprobacion de
+  Protocolo. Los valores manuales NO BIM/SUMINISTRO y X-Y no se presentan
+  como selecciones de elementos BIM.
+
+LIMITACIONES DE LA VALIDACION
+-----------------------------
+
+No se completo una prueba visual autenticada de punta a punta con datos
+reales de un proyecto. Para usar VPR_SAnt desde un IFC archivado, debe
+existir un snapshot guardado en un cierre anterior; de lo contrario se
+puede cargar VPR_SAnt mediante pegado.

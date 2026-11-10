@@ -33,19 +33,19 @@ VALUES
 -- MÓDULOS + ROLES/PERMISOS POR MÓDULO (Fase 2 — reemplaza
 -- project_roles, ver docs/roadmap-modulos-y-permisos.md)
 -- ------------------------------------------------------------
--- Los módulos reales de la app — METRADOS BIM y, desde acá, ALMACÉN
--- BIM (is_active=true los dos: ya se está construyendo de verdad, no
--- es un slot reservado como el resto). "logistica" queda intacto,
--- reservado sin usar — Almacén BIM es un módulo nuevo propio, NO
--- reutiliza ese slot (confirmado explícito por el usuario).
+-- Los módulos reales de la app — METRADOS BIM, COSTOS BIM,
+-- ALMACÉN BIM y PRODUCCIÓN BIM (is_active=true). Los demás son slots
+-- reservados.
 INSERT INTO modules (code, name, is_active) VALUES
     ('metrados',  'METRADOS BIM',   true),
-    ('ssomma',    'SSOMMA BIM',     false),
-    ('calidad',   'CALIDAD BIM',    false),
-    ('logistica', 'LOGISTICA BIM',  false),
-    ('costos',    'COSTOS BIM',     false),
-    ('planos',    'PLANOS BIM',     false),
-    ('almacen',   'ALMACÉN BIM',    true);
+    ('ssomma',    'SSOMMA BIM',    false),
+    ('calidad',   'CALIDAD BIM',   false),
+    ('logistica', 'LOGISTICA BIM', false),
+    ('costos',    'COSTOS BIM',    true),
+    ('planos',    'PLANOS BIM',    true),
+    ('almacen',   'ALMACÉN BIM',   true),
+    ('produccion','PRODUCCIÓN BIM',true),
+    ('estandar',  'ESTÁNDAR BIM',   true);
 
 -- Vocabulario ÚNICO de permisos, reusado entre TODOS los módulos (no
 -- un catálogo por módulo) — export/configure quedan reservados para
@@ -60,11 +60,11 @@ INSERT INTO module_permissions (code, label_default) VALUES
     ('export',    'Exportar'),
     ('configure', 'Configurar');
 
--- Roles del módulo METRADOS — los únicos con funcionalidad real hoy.
--- Administrador = techo (todos los permisos, incluso los reservados a
--- futuro). Visualizador = piso (solo ver). Editor = todo lo operativo
--- de hoy (ver/subir/procesar/eliminar) sin lo reservado a futuro — así
--- quedan los dos extremos fáciles de probar más uno intermedio.
+-- Roles del módulo METRADOS — Administrador = techo (todos los permisos,
+-- incluso los reservados a futuro). Visualizador = piso (solo ver).
+-- Editor = todo lo operativo de hoy (ver/subir/procesar/eliminar) sin
+-- lo reservado a futuro — así quedan los dos extremos fáciles de probar
+-- más uno intermedio.
 DO $$
 DECLARE
     v_module_id INT;
@@ -131,6 +131,104 @@ BEGIN
         WHERE code = 'view';
 END $$;
 
+-- Roles de PRODUCCIÓN BIM — el editor puede registrar fechas reales
+-- de ejecución; el visualizador solo consulta los elementos.
+DO $$
+DECLARE
+    v_module_id INT;
+    v_role_admin INT;
+    v_role_editor INT;
+    v_role_viewer INT;
+BEGIN
+    SELECT module_id INTO v_module_id FROM modules WHERE code = 'produccion';
+
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Administrador', 'Acceso completo: consultar y registrar fechas reales de ejecución.')
+        RETURNING module_role_id INTO v_role_admin;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Editor', 'Puede consultar elementos y registrar fechas reales de ejecución.')
+        RETURNING module_role_id INTO v_role_editor;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Visualizador', 'Solo puede consultar elementos y fechas de ejecución.')
+        RETURNING module_role_id INTO v_role_viewer;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_admin, module_permission_id FROM module_permissions;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_editor, module_permission_id FROM module_permissions
+        WHERE code IN ('view', 'process');
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_viewer, module_permission_id FROM module_permissions
+        WHERE code = 'view';
+END $$;
+
+-- Roles de COSTOS BIM — los editores gestionan presupuestos y
+-- consolidaciones y reabrir cierres (con motivo obligatorio).
+DO $$
+DECLARE
+    v_module_id INT;
+    v_role_admin INT;
+    v_role_editor INT;
+    v_role_viewer INT;
+BEGIN
+    SELECT module_id INTO v_module_id FROM modules WHERE code = 'costos';
+
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Administrador', 'Acceso completo, incluida la reapertura de cierres.')
+        RETURNING module_role_id INTO v_role_admin;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Editor', 'Puede crear presupuestos y consolidaciones, y cerrar periodos.')
+        RETURNING module_role_id INTO v_role_editor;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Visualizador', 'Solo puede consultar presupuestos y consolidaciones.')
+        RETURNING module_role_id INTO v_role_viewer;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_admin, module_permission_id FROM module_permissions;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_editor, module_permission_id FROM module_permissions
+        WHERE code IN ('view', 'process', 'export');
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_viewer, module_permission_id FROM module_permissions
+        WHERE code = 'view';
+END $$;
+
+-- Roles de PLANOS BIM — categorías de archivo y recuadros del plano.
+DO $$
+DECLARE
+    v_module_id INT;
+    v_role_admin INT;
+    v_role_editor INT;
+    v_role_viewer INT;
+BEGIN
+    SELECT module_id INTO v_module_id FROM modules WHERE code = 'planos';
+
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Administrador', 'Acceso completo a la biblioteca y a la ubicación de los planos.')
+        RETURNING module_role_id INTO v_role_admin;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Editor', 'Puede consultar, importar y marcar planos.')
+        RETURNING module_role_id INTO v_role_editor;
+    INSERT INTO module_roles (module_id, name, description) VALUES
+        (v_module_id, 'Visualizador', 'Solo puede consultar los planos.')
+        RETURNING module_role_id INTO v_role_viewer;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_admin, module_permission_id FROM module_permissions;
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_editor, module_permission_id FROM module_permissions
+        WHERE code IN ('view', 'upload', 'process', 'delete');
+
+    INSERT INTO module_role_permissions (module_role_id, module_permission_id)
+    SELECT v_role_viewer, module_permission_id FROM module_permissions
+        WHERE code = 'view';
+END $$;
+
 
 -- ------------------------------------------------------------
 -- ESTILOS DE ALMACÉN (Fase 2 — ver docs/roadmap/almacen-bim.md)
@@ -165,6 +263,7 @@ INSERT INTO warehouse_styles (name, roof_color, wall_color, wall_frame_color, ma
 INSERT INTO ifc_specialties (code, name, is_active) VALUES
     ('arquitectura', 'Arquitectura', true),
     ('estructuras',  'Estructuras',  true),
+    ('federado',     'Federado',     true),
     ('sanitarias',   'Sanitarias',   true);
 
 

@@ -25,6 +25,10 @@ import ColaboradoresTab from "../components/tabs/ColaboradoresTab";
 import ArchivosTab from "../components/tabs/ArchivosTab";
 import Visor3DTab from "../components/tabs/Visor3DTab";
 import AlmacenTab from "../components/tabs/AlmacenTab";
+import ProduccionTab from "../components/tabs/ProduccionTab";
+import CostosTab from "../components/tabs/CostosTab";
+import PlanosTab from "../components/tabs/PlanosTab";
+import EstandarBimTab from "../components/tabs/EstandarBimTab";
 import { getEstadoElementos, EstadoElementosResult } from '../services/ifcfiles.service';
 import { useHelp, useHelpSection } from '../context/HelpContext';
 import { RoleSummary } from '../components/RoleSummary';
@@ -47,7 +51,7 @@ const DashboardProjects: React.FC = () => {
 // Tabs que tiene sentido guardar en la URL — 'modulos' es la pantalla
 // de selección inicial, no un destino real al que volver con F5 o
 // compartir por link.
-const URL_TABS: TabType[] = ['inicio', 'archivos', 'colaboradores', 'visor3d'];
+const URL_TABS: TabType[] = ['inicio', 'archivos', 'colaboradores', 'visor3d', 'produccion', 'costos', 'planos', 'estandar'];
 
 const DashboardProjectsInner: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -78,7 +82,9 @@ const DashboardProjectsInner: React.FC = () => {
   // cuenta como ya confirmado (si no, la navegación lateral no
   // aparece — depende de confirmedModuloId, ver el render más abajo).
   const [confirmedModuloId, setConfirmedModuloId] = useState<string | null>(
-    initialTab !== 'modulos' ? 'metrados' : null
+    initialTab === 'produccion' || initialTab === 'costos' || initialTab === 'planos' || initialTab === 'estandar'
+      ? initialTab
+      : initialTab !== 'modulos' ? 'metrados' : null
   );
 
   // Mantiene la URL al día con el tab activo — cambiar de tab con clic
@@ -435,11 +441,35 @@ const DashboardProjectsInner: React.FC = () => {
         </div>
       )}
 
-      {activeTab !== 'visor3d' && activeTab !== 'almacen' && (
+      {activeTab === 'produccion' && (
+        <div className="fixed left-0 right-0 bottom-0 top-14 z-0">
+          <ProduccionTab projectId={project?.project_id || 0} />
+        </div>
+      )}
+
+      {activeTab === 'costos' && (
+        <div className="fixed left-0 right-0 bottom-0 top-14 z-0">
+          <CostosTab projectId={project?.project_id || 0} />
+        </div>
+      )}
+
+      {activeTab === 'planos' && (
+        <div className="fixed left-0 right-0 bottom-0 top-14 z-[10400]">
+          <PlanosTab projectId={project?.project_id || 0} />
+        </div>
+      )}
+
+      {activeTab === 'estandar' && (
+        <div className="fixed left-0 right-0 bottom-0 top-14 z-0">
+          <EstandarBimTab projectId={project?.project_id || 0} />
+        </div>
+      )}
+
+      {activeTab !== 'visor3d' && activeTab !== 'almacen' && activeTab !== 'produccion' && activeTab !== 'costos' && activeTab !== 'planos' && activeTab !== 'estandar' && (
         <div className="h-16 bg-gradient-to-b from-blue-50 to-gray-50" />
       )}
 
-      {activeTab !== 'visor3d' && activeTab !== 'almacen' && (
+      {activeTab !== 'visor3d' && activeTab !== 'almacen' && activeTab !== 'produccion' && activeTab !== 'costos' && activeTab !== 'planos' && activeTab !== 'estandar' && (
       <div className="max-w-9xl mx-auto p-6 pb-32 pl-16 relative isolate">
             
         {/* TAB: INICIO */}
@@ -537,9 +567,33 @@ const DashboardProjectsInner: React.FC = () => {
                       return;
                     }
 
+                    if (elegido?.id === 'produccion') {
+                      setConfirmedModuloId(selectedModulos[0]);
+                      setActiveTab('produccion');
+                      return;
+                    }
+
+                    if (elegido?.id === 'costos') {
+                      setConfirmedModuloId(selectedModulos[0]);
+                      setActiveTab('costos');
+                      return;
+                    }
+
+                    if (elegido?.id === 'planos') {
+                      setConfirmedModuloId(selectedModulos[0]);
+                      setActiveTab('planos');
+                      return;
+                    }
+
+                    if (elegido?.id === 'estandar') {
+                      setConfirmedModuloId(selectedModulos[0]);
+                      setActiveTab('estandar');
+                      return;
+                    }
+
                     const esMetrados = elegido?.label?.toLowerCase().includes('metrados');
                     if (!esMetrados) {
-                      alert('Próximamente disponible. Por ahora solo Metrados BIM está activo.');
+                      alert('Este módulo todavía no tiene funciones disponibles.');
                       return;
                     }
 
@@ -560,7 +614,7 @@ const DashboardProjectsInner: React.FC = () => {
 
       {/* Zona de detección invisible en el borde izquierdo — SOLO en Visor 3D */}
       {/* Zona de detección invisible en el borde izquierdo — SOLO en Visor 3D */}
-{confirmedModuloId && activeTab === 'visor3d' && (
+{confirmedModuloId && activeTab === 'visor3d' && confirmedModuloId !== 'metrados' && (
   <>
     <div
       className="fixed left-0 top-14 h-[calc(100vh-3.5rem)] w-3 z-30"
@@ -578,11 +632,15 @@ const DashboardProjectsInner: React.FC = () => {
 
       {/* NAVEGACIÓN LATERAL (modo Visor 3D) — oculta por defecto, aparece al acercar el mouse */}
       {confirmedModuloId && activeTab === 'visor3d' && (
-      <nav
-        onMouseLeave={() => setSidebarVisible(false)}
-        className={`fixed left-0 top-14 h-[calc(100vh-3.5rem)] z-40 flex flex-col items-center bg-white border-r border-gray-200 shadow-xl w-10 py-6 transition-transform duration-200 ease-out ${
-          sidebarVisible ? 'translate-x-0' : '-translate-x-full'
-        }`}
+       <nav
+         onMouseLeave={() => {
+           if (confirmedModuloId !== 'metrados') setSidebarVisible(false);
+         }}
+         className={`fixed left-0 top-14 h-[calc(100vh-3.5rem)] z-[120] flex flex-col items-center bg-white border-r border-gray-200 shadow-xl w-10 py-6 ${
+           confirmedModuloId === 'metrados'
+             ? 'translate-x-0'
+             : `transition-transform duration-200 ease-out ${sidebarVisible ? 'translate-x-0' : '-translate-x-full'}`
+         }`}
       >
         <div className="flex flex-col items-center gap-1.5 w-full">
           {tabs.map((tab) => {
@@ -623,7 +681,7 @@ const DashboardProjectsInner: React.FC = () => {
       )}
 
       {/* NAVEGACIÓN LATERAL (modo normal) — siempre visible, para Inicio/Archivos/Colaboradores */}
-      {confirmedModuloId && activeTab !== 'visor3d' && activeTab !== 'almacen' && (
+      {confirmedModuloId && activeTab !== 'visor3d' && activeTab !== 'almacen' && activeTab !== 'produccion' && activeTab !== 'costos' && activeTab !== 'planos' && activeTab !== 'estandar' && (
       <nav className="fixed left-0 top-14 h-[calc(100vh-3.5rem)] z-40 flex flex-col items-center bg-white border-r border-gray-200 shadow-md w-10 py-6">
         <div className="flex flex-col items-center gap-1.5 w-full">
           {tabs.map((tab) => {

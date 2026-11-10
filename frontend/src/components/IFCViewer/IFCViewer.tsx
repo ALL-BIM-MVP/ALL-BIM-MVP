@@ -1,5 +1,5 @@
 import React, { forwardRef, useImperativeHandle, useState, useEffect, useCallback, useRef } from 'react';
-import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Search, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2 } from 'lucide-react';
+import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2, ClipboardList } from 'lucide-react';
 import { useIfcModel } from './hooks/useIfcModel';
 import { crossLabelPos } from './hooks/useCrossTool';
 import { ViewPreset } from './types';
@@ -7,9 +7,12 @@ import PropertiesPanel from "./PropertiesPanel/PropertiesPanel";
 import ViewCube3D from './Viewcube3d';
 import CategoryFilterPanel from './CategoryFilterPanel';
 import { projectService } from '../../services/project.service';
+import type { IfcDocumentVersion } from '../../services/ifcfiles.service';
 
 interface IFCViewerProps {
   fileBuffer: ArrayBuffer | null;
+  fileBuffers?: ArrayBuffer[];
+  preserveIfcCoordinates?: boolean;
 
   fragmentsBuffer?: ArrayBuffer | null;
   projectId?: number;
@@ -17,12 +20,20 @@ interface IFCViewerProps {
   onFileUploaded?: () => void;
 
   viewCubeRightOffset?: number;
+  /** Espacio reservado para una barra lateral fija del módulo anfitrión. */
+  viewerLeftOffset?: number;
 
   isActive?: boolean;
 
   onViewElementInMetrados?: (expressId: number) => void;
 
   fileName?: string;
+  versionHistory?: IfcDocumentVersion[];
+  metradosOpen?: boolean;
+  onToggleMetrados?: () => void;
+  enableMultiSelection?: boolean;
+  onSelectionChange?: (globalIds: string[]) => void;
+  onReadyChange?: (ready: boolean) => void;
 }
 
 export interface IFCViewerHandle {
@@ -33,7 +44,11 @@ export interface IFCViewerHandle {
   // GUID -> localId real antes de aislar. El camino viejo (web-ifc)
   // sigue funcionando igual que siempre con expressIds, lo ignora.
   isolateElementsByIds: (expressIds: number[], globalIds?: (string | null)[]) => void;
-  selectGroupInViewer: (expressIds: number[], globalIds?: (string | null)[]) => void;
+  selectGroupInViewer: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    options?: { focus?: boolean; showPopup?: boolean },
+  ) => void;
   clearIsolation: () => void;
   clearSelection: () => void; 
 }
@@ -155,7 +170,30 @@ const MeasurePointMarker: React.FC<{ x: number; y: number; index: number }> = ({
 };
 
 const PAINT_COLORS = ['#ff3b30', '#34c759', '#0056b3', '#ffcc00', '#ffffff'];
-const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fragmentsBuffer = null, projectId, onFileUploaded, viewCubeRightOffset = 0, viewCubeVisible = true, isActive = true, onViewElementInMetrados, fileName }, ref) => {
+// Debe ser una referencia estable. Un `fileBuffers = []` dentro de la
+// desestructuración crea un arreglo nuevo en cada render y reinicia el
+// useEffect de useModelLoader mientras Fragments todavía está cargando.
+const EMPTY_FILE_BUFFERS: ArrayBuffer[] = [];
+const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
+  fileBuffer,
+  fileBuffers = EMPTY_FILE_BUFFERS,
+  preserveIfcCoordinates = false,
+  fragmentsBuffer = null,
+  projectId,
+  onFileUploaded,
+  viewCubeRightOffset = 0,
+  viewerLeftOffset = 0,
+  viewCubeVisible = true,
+  isActive = true,
+  onViewElementInMetrados,
+  fileName,
+  versionHistory = [],
+  metradosOpen = false,
+  onToggleMetrados,
+  enableMultiSelection = false,
+  onSelectionChange,
+  onReadyChange,
+}, ref) => {
   const {
     canvasRef,
     containerRef,
@@ -229,6 +267,7 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
     resetSection,
     selectedEntity,
     clearSelection,
+    clearViewerSelection,
     fragmentsSelectedEntity,
     clearFragmentsSelection,
     fragmentsPopupVisible,
@@ -289,7 +328,16 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
     selectFragmentsByIdOrGuid,
     isolateFragmentsElementsByIds,
     selectFragmentsGroupInViewer,
-} = useIfcModel(fileBuffer, viewCubeRightOffset, isActive, fragmentsBuffer);
+} = useIfcModel(fileBuffer, viewCubeRightOffset, isActive, fragmentsBuffer, {
+  enableMultiSelection,
+  onSelectionChange,
+  fileBuffers,
+  preserveIfcCoordinates,
+});
+
+useEffect(() => {
+  onReadyChange?.(ready);
+}, [onReadyChange, ready]);
   // Mismo criterio que usingFragmentsFilter más abajo (categorías/
   // niveles) — si el camino viejo no detectó nada, es porque el
   // archivo cargó por Fragments.
@@ -311,13 +359,18 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
       setSearchResetKey((k) => k + 1);
       return usingFragmentsSelection ? isolateFragmentsElementsByIds(expressIds, globalIds) : isolateElementsByIds(expressIds);
     },
-    selectGroupInViewer: (expressIds: number[], globalIds?: (string | null)[]) => {
+    selectGroupInViewer: (
+      expressIds: number[],
+      globalIds?: (string | null)[],
+      options?: { focus?: boolean; showPopup?: boolean },
+    ) => {
       setSearchResetKey((k) => k + 1);
-      return usingFragmentsSelection ? selectFragmentsGroupInViewer(expressIds, globalIds) : selectGroupInViewer(expressIds);
+      return usingFragmentsSelection
+        ? selectFragmentsGroupInViewer(expressIds, globalIds, options)
+        : selectGroupInViewer(expressIds, options);
     },
     clearIsolation: () => clearIsolation(),
-    clearSelection: () =>
-      usingFragmentsSelection ? clearFragmentsSelection() : clearSelection(),
+    clearSelection: () => clearViewerSelection(),
   }));
 
 
@@ -395,6 +448,7 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
   const handleClearSelectedLevels = usingFragmentsFilter ? clearFragmentsSelectedLevels : clearSelectedLevels;
 
   const [panelOpen, setPanelOpen] = useState(false);
+  const [propertiesPanelPinned, setPropertiesPanelPinned] = useState(false);
   // Aparte de panelOpen (que también se abre solo, al seleccionar un
   // elemento en 3D) — el ícono de la lupa solo se pinta activo cuando
   // VOS lo clickeaste, no cuando el panel está abierto por otro motivo.
@@ -538,10 +592,10 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
   }, [clearAll, clearFragmentsAll]);
 
   return (
-    <div className="flex h-full w-full">
+    <div className="flex h-full min-w-0 w-full">
       <div
         ref={containerRef}
-        className="bg-[#EEEEEE] flex-1 relative @container"
+        className="relative min-w-0 flex-1 bg-[#EEEEEE] @container"
         style={{ minHeight: '400px' }}
       >
         {ready && (
@@ -552,7 +606,11 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
             visible={viewCubeVisible}
             />
               
-            <div className="absolute top-2 left-24 right-2 z-20 flex flex-row flex-wrap gap-1.5">
+            <div
+              className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100%-1rem)] flex-row flex-wrap justify-center gap-1.5 transition-[left] duration-300 ease-in-out"
+              style={{ left: `calc(50% - ${viewCubeRightOffset / 2}px)` }}
+            >
+              {false && (
               <button
                 onClick={() => {
                   // Contra searchIconActive, no panelOpen: panelOpen puede
@@ -575,6 +633,7 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
               >
                 <Search size={16} />
               </button>
+              )}
                 <button
   onClick={() => { setCategoryPanelOpen((p) => !p); setPanelOpen(false); setSearchIconActive(false); }}
   className={`w-5 h-5 @2xs:w-6 @2xs:h-6 @xs:w-7 @xs:h-7 @sm:w-9 @sm:h-9 flex items-center justify-center rounded-lg transition-colors ${
@@ -603,6 +662,37 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
               >
                 <Footprints size={16} />
               </button>
+
+              <button
+                onClick={() => {
+                  setPanelOpen((open) => !open);
+                  setSearchIconActive(false);
+                  setCategoryPanelOpen(false);
+                }}
+                className={`w-5 h-5 @2xs:w-6 @2xs:h-6 @xs:w-7 @xs:h-7 @sm:w-9 @sm:h-9 flex items-center justify-center rounded-lg transition-colors ${
+                  panelOpen && !searchIconActive
+                    ? 'bg-[#0056b3] text-white'
+                    : 'bg-black/70 hover:bg-black/90 text-white'
+                }`}
+                title="Propiedades"
+                aria-label="Propiedades"
+              >
+                <Table2 size={16} />
+              </button>
+
+              {onToggleMetrados && (
+                <button
+                  onClick={onToggleMetrados}
+                  className={`w-5 h-5 @2xs:w-6 @2xs:h-6 @xs:w-7 @xs:h-7 @sm:w-9 @sm:h-9 flex items-center justify-center rounded-lg transition-colors ${
+                    metradosOpen ? 'bg-[#0056b3] text-white' : 'bg-black/70 hover:bg-black/90 text-white'
+                  }`}
+                  title="Metrados"
+                  aria-label="Metrados"
+                  aria-pressed={metradosOpen}
+                >
+                  <ClipboardList size={16} />
+                </button>
+              )}
 
               <button
                 onClick={toggleBackground}
@@ -695,11 +785,17 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
             </div>
 
             {panelOpen && (
-              <div className="absolute top-14 left-2 z-50">
+              <div
+                className={`${propertiesPanelPinned ? 'absolute top-2 bottom-2 z-[100]' : 'absolute top-14 z-50'}`}
+                style={{ left: `${viewerLeftOffset + 8}px` }}
+              >
                 <PropertiesPanel
                   key={searchResetKey}
                   isOpen={panelOpen}
                   onClose={() => { setPanelOpen(false); setSearchIconActive(false); }}
+                  isPinned={propertiesPanelPinned}
+                  onTogglePinned={() => setPropertiesPanelPinned((pinned) => !pinned)}
+                  leftOffset={viewerLeftOffset + 8}
                   paramIndex={paramIndex}
                   entity={activeEntity}
                   onSelectResult={(id) =>
@@ -707,12 +803,16 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({ fileBuffer, fra
                   }
                   onDeselect={() => { suppressPanelCloseOnDeselectRef.current = true; handleDeselectEntity(); }}
                   fileName={fileName}
+                  versionHistory={versionHistory}
                 />
               </div>
             )}
 
               {categoryPanelOpen && (
-  <div className="absolute top-14 left-8 z-50">
+  <div
+    className="absolute top-14 z-50"
+    style={{ left: `${viewerLeftOffset + 8}px` }}
+  >
     <CategoryFilterPanel
       isOpen={categoryPanelOpen}
       onClose={() => setCategoryPanelOpen(false)}

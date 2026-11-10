@@ -1,0 +1,38 @@
+PLANOS BIM
+==========
+
+Funciones incluidas
+-------------------
+- Importación de archivos PDF en las carpetas Fabricación, Construcción y
+  Valorización.
+- Clasificación automática desde la nomenclatura:
+  PROYECTO FASE AUTOR DISCIPLINA TIPO ZONA NIVEL NÚMERO.
+- Biblioteca con búsqueda, filtro de carpeta y acceso al PDF autenticado.
+- Plano clave interactivo para los sectores de referencia; la selección de
+  sector y nivel filtra los documentos por zona y nivel.
+- Marcado rectangular por plano y almacenamiento de su ubicación normalizada.
+- Los archivos con nombre fuera del estándar siguen en la biblioteca como
+  "No clasificado", pero no aparecen en el filtro del plano clave.
+- "Planos conectados" solo informa que la integración queda para una etapa
+  futura; no se implementaron conexiones ni configuración externa.
+
+Ubicación del código
+--------------------
+- frontend/src/components/tabs/PlanosTab.tsx: pantalla, plano clave,
+  biblioteca, vista PDF y marcado de ubicación.
+- frontend/src/services/project.service.ts: tipos y llamadas a la API.
+- frontend/src/pages/DashboardProjects.tsx y
+  frontend/src/types/project.types.ts: navegación y apertura del módulo.
+- backend/src/routes/planos.routes.ts, controllers/planos.controller.ts,
+  services/planos.service.ts y services/planos-naming.ts: API, persistencia
+  y extracción de zona/nivel/número.
+- database/schema.sql y database/system-data.sql: esquema inicial y catálogo
+  del módulo.
+- database/migrations/20261008_planos_bim.sql: actualización para bases ya
+  existentes.
+
+Despliegue Docker
+-----------------
+Aplicar primero la migración SQL una sola vez en la base existente; después
+reconstruir y reiniciar los servicios backend y frontend desde la raíz del
+proyecto con Docker Compose.

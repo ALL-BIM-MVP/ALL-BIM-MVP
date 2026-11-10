@@ -1,6 +1,41 @@
 import { api, BASE_URL } from './api';
 import { Project, NewProjectData, ProjectScope, ProjectFile, AlmacenSummary, ModuleCode } from '../types/project.types';
 
+export type PlanosFolder = string;
+
+export interface PlanosFolderInfo {
+  id: string;
+  name: string;
+  slug: string;
+  source: 'all_bim' | 'acc_autodesk';
+  parent_slug: string | null;
+  is_default: boolean;
+  plan_count: number;
+}
+
+export interface PlanosHighlight {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PlanosDocument {
+  file_id: string;
+  project_id: number;
+  name: string;
+  file_size: string;
+  uploaded_at: string;
+  folder: PlanosFolder;
+  folder_name: string;
+  folder_source: 'all_bim' | 'acc_autodesk';
+  zone: string | null;
+  level: string | null;
+  drawing_number: string | null;
+  highlight: PlanosHighlight | null;
+  uploaded_by: number;
+}
+
 export const projectService = {
   async getProjects(scope: ProjectScope = 'mine'): Promise<Project[]> {
     const response = await api.get(`/api/projects?scope=${scope}`);
@@ -127,5 +162,45 @@ export const projectService = {
 
   async getFileContentBlob(fileId: string | number): Promise<Blob> {
     return api.getBlob(`/api/files/${fileId}/content`);
+  },
+
+  async getPlanosDocuments(projectId: number): Promise<PlanosDocument[]> {
+    return api.get(`/api/projects/${projectId}/planos/files`);
+  },
+
+  async getPlanosFolders(projectId: number): Promise<PlanosFolderInfo[]> {
+    return api.get(`/api/projects/${projectId}/planos/folders`);
+  },
+
+  async createPlanosFolder(
+    projectId: number,
+    name: string,
+    source: 'all_bim' | 'acc_autodesk' = 'all_bim',
+    parentId: string | null = null,
+  ): Promise<PlanosFolderInfo> {
+    return api.post(`/api/projects/${projectId}/planos/folders`, { name, source, parentId });
+  },
+
+  async deletePlanosFolder(projectId: number, folderId: string): Promise<void> {
+    await api.delete(`/api/projects/${projectId}/planos/folders/${encodeURIComponent(folderId)}`);
+  },
+
+  async renamePlanosFolder(projectId: number, folderId: string, name: string): Promise<PlanosFolderInfo> {
+    return api.patch(`/api/projects/${projectId}/planos/folders/${encodeURIComponent(folderId)}`, { name });
+  },
+
+  async uploadPlanosDocument(projectId: number, file: File, folder: PlanosFolder): Promise<PlanosDocument> {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('folder', folder);
+    return api.postFormData(`/api/projects/${projectId}/planos/files`, formData);
+  },
+
+  async savePlanosHighlight(
+    projectId: number,
+    fileId: string,
+    highlight: PlanosHighlight | null,
+  ): Promise<{ file_id: string; highlight: PlanosHighlight | null }> {
+    return api.patch(`/api/projects/${projectId}/planos/files/${fileId}/highlight`, { highlight });
   },
 };

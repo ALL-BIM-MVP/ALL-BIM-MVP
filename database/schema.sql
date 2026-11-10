@@ -172,7 +172,7 @@ CREATE TABLE project_members(
     -- asignación implícita del rol "Administrador" en cada módulo:
     -- así un permiso nuevo que se agregue el día de mañana lo tiene
     -- automático, sin tener que acordarse de sembrarlo para este rol
-    -- en los 6 módulos. El owner (projects.owner_id) tiene el mismo
+    -- en cada módulo. El owner (projects.owner_id) tiene el mismo
     -- acceso total sin necesitar siquiera una fila acá.
     is_admin BOOLEAN NOT NULL DEFAULT FALSE,
     joined_at TIMESTAMPTZ DEFAULT NOW(),
@@ -267,6 +267,50 @@ CREATE TABLE files (
 -- consulta de "estado de elementos" filtran por esto siempre — ver
 -- docs/roadmap/mejoras-backend-post-auditoria.md, punto 2.
 CREATE INDEX idx_files_project_id ON files(project_id);
+
+-- Metadatos de PLANOS BIM asociados al archivo privado existente.
+-- Coordenadas del recuadro normalizadas al área visible del PDF (0..1).
+CREATE TABLE planos_folders (
+    project_id INT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    slug VARCHAR(120) NOT NULL,
+    source VARCHAR(20) NOT NULL DEFAULT 'all_bim' CHECK (source IN ('all_bim', 'acc_autodesk')),
+    parent_slug VARCHAR(120),
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INT NOT NULL DEFAULT 100,
+    PRIMARY KEY (project_id, slug),
+    CONSTRAINT planos_folders_name_not_blank CHECK (length(btrim(name)) > 0),
+    CONSTRAINT planos_folders_slug_not_blank CHECK (length(btrim(slug)) > 0),
+    CONSTRAINT planos_folders_parent_not_self CHECK (parent_slug IS NULL OR parent_slug <> slug)
+);
+CREATE UNIQUE INDEX idx_planos_folders_project_name
+    ON planos_folders(project_id, source, COALESCE(parent_slug, ''), lower(name));
+
+CREATE TABLE planos_documents (
+    file_id BIGINT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,
+    project_id INT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    folder VARCHAR(120) NOT NULL,
+    zone VARCHAR(8),
+    level VARCHAR(8),
+    drawing_number VARCHAR(20),
+    highlight JSONB CHECK (
+        highlight IS NULL OR (
+            jsonb_typeof(highlight) = 'object'
+            AND jsonb_typeof(highlight->'x') = 'number'
+            AND jsonb_typeof(highlight->'y') = 'number'
+            AND jsonb_typeof(highlight->'width') = 'number'
+            AND jsonb_typeof(highlight->'height') = 'number'
+            AND (highlight->>'x')::NUMERIC >= 0
+            AND (highlight->>'y')::NUMERIC >= 0
+            AND (highlight->>'width')::NUMERIC > 0
+            AND (highlight->>'height')::NUMERIC > 0
+            AND (highlight->>'x')::NUMERIC + (highlight->>'width')::NUMERIC <= 1
+            AND (highlight->>'y')::NUMERIC + (highlight->>'height')::NUMERIC <= 1
+        )
+    )
+);
+CREATE INDEX idx_planos_documents_project_filter
+    ON planos_documents(project_id, zone, level, folder);
 
 -- ------------------------------------------------------------
 -- ESPECIALIDADES Y VERSIONADO DE IFC (Fase 3, ver
@@ -496,6 +540,128 @@ CREATE TABLE ifc_elements (
 );
 CREATE INDEX idx_ifc_elements_grouping
     ON ifc_elements (ifc_file_id, level_name, space_name, tag);
+
+-- Fechas reales de ejecución, una fila por elemento y grupo de partida.
+-- El documento IFC mantiene su identidad estable entre versiones.
+CREATE TABLE production_element_executions (
+    ifc_document_id BIGINT NOT NULL REFERENCES ifc_documents(ifc_document_id) ON DELETE CASCADE,
+    source_ifc_file_id BIGINT REFERENCES ifc_files(ifc_file_id) ON DELETE SET NULL,
+    element_id BIGINT NOT NULL,
+    global_id VARCHAR(64) NOT NULL,
+    group_index SMALLINT NOT NULL CHECK (group_index BETWEEN 1 AND 7),
+    parameter_prefix VARCHAR(80) NOT NULL CHECK (BTRIM(parameter_prefix) <> ''),
+    parametros JSONB NOT NULL,
+    source VARCHAR(10) NOT NULL CHECK (source IN ('web', 'ifc')),
+    updated_by INT REFERENCES users(user_id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    PRIMARY KEY (ifc_document_id, global_id, group_index),
+    CHECK (jsonb_typeof(parametros) = 'object'),
+    CHECK (
+        parametros ? (parameter_prefix || '-FechaInicio' || group_index::TEXT)
+        AND parametros ? (parameter_prefix || '-FechaFin' || group_index::TEXT)
+    ),
+    CHECK (
+        parametros->(parameter_prefix || '-FechaInicio' || group_index::TEXT) IS NULL
+        OR jsonb_typeof(parametros->(parameter_prefix || '-FechaInicio' || group_index::TEXT)) = 'null'
+        OR (
+            jsonb_typeof(parametros->(parameter_prefix || '-FechaInicio' || group_index::TEXT)) = 'string'
+            AND parametros->>(parameter_prefix || '-FechaInicio' || group_index::TEXT) ~ '^[0-9]{8}$'
+        )
+    ),
+    CHECK (
+        parametros->(parameter_prefix || '-FechaFin' || group_index::TEXT) IS NULL
+        OR jsonb_typeof(parametros->(parameter_prefix || '-FechaFin' || group_index::TEXT)) = 'null'
+        OR (
+            jsonb_typeof(parametros->(parameter_prefix || '-FechaFin' || group_index::TEXT)) = 'string'
+            AND parametros->>(parameter_prefix || '-FechaFin' || group_index::TEXT) ~ '^[0-9]{8}$'
+        )
+    ),
+    CHECK (
+        parametros->>(parameter_prefix || '-FechaInicio' || group_index::TEXT) IS NULL
+        OR parametros->>(parameter_prefix || '-FechaFin' || group_index::TEXT) IS NULL
+        OR parametros->>(parameter_prefix || '-FechaInicio' || group_index::TEXT)
+            <= parametros->>(parameter_prefix || '-FechaFin' || group_index::TEXT)
+    )
+);
+CREATE INDEX idx_production_element_executions_element_id
+    ON production_element_executions (ifc_document_id, element_id);
+
+CREATE TABLE production_execution_history (
+    history_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    ifc_document_id BIGINT NOT NULL REFERENCES ifc_documents(ifc_document_id) ON DELETE CASCADE,
+    source_ifc_file_id BIGINT REFERENCES ifc_files(ifc_file_id) ON DELETE SET NULL,
+    element_id BIGINT NOT NULL,
+    global_id VARCHAR(64) NOT NULL,
+    group_index SMALLINT NOT NULL CHECK (group_index BETWEEN 1 AND 7),
+    parameter_prefix VARCHAR(80) NOT NULL,
+    old_parametros JSONB NOT NULL,
+    new_parametros JSONB NOT NULL,
+    source VARCHAR(10) NOT NULL CHECK (source IN ('web', 'ifc')),
+    changed_by INT REFERENCES users(user_id) ON DELETE SET NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_production_execution_history_element
+    ON production_execution_history (ifc_document_id, global_id, group_index, changed_at DESC);
+
+CREATE TABLE costs_contract_budgets (
+    budget_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    contract_code VARCHAR(120) NOT NULL CHECK (BTRIM(contract_code) <> ''),
+    version_number INT NOT NULL CHECK (version_number > 0),
+    rows JSONB NOT NULL CHECK (jsonb_typeof(rows) = 'array'),
+    created_by INT NOT NULL REFERENCES users(user_id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (project_id, contract_code, version_number)
+);
+CREATE INDEX idx_costs_contract_budgets_project
+    ON costs_contract_budgets (project_id, contract_code, version_number DESC);
+
+CREATE TABLE costs_consolidations (
+    consolidation_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    contract_code VARCHAR(120) NOT NULL CHECK (BTRIM(contract_code) <> ''),
+    cutoff_date DATE NOT NULL,
+    budget_id BIGINT NOT NULL REFERENCES costs_contract_budgets(budget_id) ON DELETE RESTRICT,
+    status VARCHAR(10) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    payload JSONB NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+    created_by INT NOT NULL REFERENCES users(user_id),
+    updated_by INT NOT NULL REFERENCES users(user_id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_by INT REFERENCES users(user_id),
+    closed_at TIMESTAMPTZ,
+    UNIQUE (project_id, contract_code, cutoff_date),
+    CHECK ((status = 'closed') = (closed_at IS NOT NULL AND closed_by IS NOT NULL))
+);
+CREATE INDEX idx_costs_consolidations_project_period
+    ON costs_consolidations (project_id, contract_code, cutoff_date DESC);
+
+CREATE TABLE costs_consolidation_events (
+    event_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    consolidation_id BIGINT NOT NULL REFERENCES costs_consolidations(consolidation_id) ON DELETE CASCADE,
+    action VARCHAR(12) NOT NULL CHECK (action IN ('created', 'updated', 'closed', 'reopened')),
+    reason TEXT,
+    changed_by INT NOT NULL REFERENCES users(user_id),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_costs_consolidation_events_history
+    ON costs_consolidation_events (consolidation_id, changed_at DESC);
+
+CREATE TABLE costs_metrado_rules (
+    rule_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    partida VARCHAR(120) NOT NULL CHECK (BTRIM(partida) <> ''),
+    property_set VARCHAR(255) NOT NULL CHECK (BTRIM(property_set) <> ''),
+    property_name VARCHAR(255) NOT NULL CHECK (BTRIM(property_name) <> ''),
+    created_by INT NOT NULL REFERENCES users(user_id),
+    updated_by INT NOT NULL REFERENCES users(user_id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (project_id, partida)
+);
+CREATE INDEX idx_costs_metrado_rules_project
+    ON costs_metrado_rules (project_id, partida);
 
 CREATE TABLE metrado_partidas (
     partida_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

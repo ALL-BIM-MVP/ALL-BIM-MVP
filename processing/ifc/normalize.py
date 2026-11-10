@@ -5,6 +5,8 @@
 # el JSON plano alineado 1:1 a las tablas de la BD (ver contrato en el
 # plan / docs). Nada de metrados_bruto/huecos/aristas por elemento acá
 # — eso ya se usó y se descartó en classify.py, no se serializa.
+import re
+
 from .config import CLAVE_SIN_ESPECIALIDAD, CLAVE_FUERA_DE_NORMA
 from .extraction import normalizar_codigo
 
@@ -77,6 +79,17 @@ def _ordenar_partidas(partidas):
     return ordenadas
 
 
+def _es_codigo_norma(code):
+    """Solo los códigos OE.* se expanden contra el árbol de la norma.
+
+    Los códigos configurados por el usuario pueden contener puntos, por
+    ejemplo ``C-02.03.02.01``. No deben interpretarse como si fueran
+    ``OE.03.02.01`` porque entonces el código de la partida y el código del
+    elemento quedan distintos y el vínculo del metrado se pierde.
+    """
+    return bool(re.fullmatch(r"OE(?:\.\d+)+", str(code or "").strip(), re.IGNORECASE))
+
+
 def normalizar(elementos, norma_index, schema_version):
     """elementos: salida de classify.clasificar_elementos() (+ los
     reasignados de reasignar_sin_clasificacion, si corresponde), ya
@@ -112,7 +125,11 @@ def normalizar(elementos, norma_index, schema_version):
                 element_property_map.setdefault(express_id, set()).add(("", prop_name, val_str))
 
         if elem["tipo"] == "partida":
-            tup_base = normalizar_codigo(elem["codigo_base"])
+            tup_base = (
+                normalizar_codigo(elem["codigo_base"])
+                if _es_codigo_norma(elem["codigo_base"])
+                else ()
+            )
             if tup_base:
                 # Código con estructura OE.x.x (modo 'norma') — arma
                 # ancestros/carpetas contra la norma, como siempre.

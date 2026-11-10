@@ -18,12 +18,49 @@ import { useFragmentsMeasureTool } from './useFragmentsMeasureTool';
 import { useFragmentsCrossTool } from './useFragmentsCrossTool';
 export type { ViewPreset } from '../types';
 
+// Mantener estable el fallback evita que useModelLoader reinicie su efecto
+// cuando el visor se renderiza sin archivos federados.
+const EMPTY_FILE_BUFFERS: ArrayBuffer[] = [];
+
+const HOST_ID_PROPERTY_NAMES = new Set([
+  'hostid',
+  'elementid',
+  'idhost',
+  'idanfitrion',
+  'idrevit',
+  'revitid',
+]);
+
+const normalizeHostIdField = (value: string) => value
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/[\s_-]+/g, '');
+
+function findIndexedElementByHostId(
+  entries: Array<{ expressId: number; elementName: string; paramName: string; paramValue: string }>,
+  input: string,
+) {
+  return entries.find((entry) => {
+    const propertyMatch = HOST_ID_PROPERTY_NAMES.has(normalizeHostIdField(entry.paramName))
+      && entry.paramValue.trim() === input;
+    const nameMatch = entry.elementName.match(/(?:^|:)\s*(\d+)\s*$/)?.[1] === input;
+    return propertyMatch || nameMatch;
+  });
+}
+
 export function useIfcModel(
   fileBuffer: ArrayBuffer | null,
   panelOffsetPx: number = 0,
   isActive: boolean = true,
   // Fase 1 real — ver el comentario largo en useModelLoader.ts.
-  fragmentsBuffer: ArrayBuffer | null = null
+  fragmentsBuffer: ArrayBuffer | null = null,
+  selectionOptions?: {
+    enableMultiSelection?: boolean;
+    onSelectionChange?: (globalIds: string[]) => void;
+    fileBuffers?: ArrayBuffer[];
+    preserveIfcCoordinates?: boolean;
+  },
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -38,6 +75,9 @@ export function useIfcModel(
   const section = useSectionPlane(rendererRef);
   const elementCut = useElementCutTool(rendererRef, canvasRef, storeRef);
 
+  const enableMultiSelection = selectionOptions?.enableMultiSelection ?? false;
+  const onSelectionChange = selectionOptions?.onSelectionChange;
+  const multiSelectedEntitiesRef = useRef<Map<number, string>>(new Map());
   const selection = useEntitySelection(rendererRef, storeRef);
   const paint = usePaintTool(rendererRef, canvasRef, storeRef);
   const fragmentsMeasure = useFragmentsMeasureTool(rendererRef, storeRef, canvasRef);
@@ -48,7 +88,8 @@ export function useIfcModel(
     // explícito del usuario — apenas se completa una medición (ya no
     // está armada) un click normal tiene que poder seleccionar, sin
     // salir del modo medición para eso.
-    fragmentsMeasure.fragmentsMeasureBusyRef, fragmentsCross.fragmentsCrossModeRef
+    fragmentsMeasure.fragmentsMeasureBusyRef, fragmentsCross.fragmentsCrossModeRef,
+    enableMultiSelection, onSelectionChange,
   );
 
   const onFrame = useCallback((dt: number) => {
@@ -75,20 +116,38 @@ export function useIfcModel(
       getSectionPlane: getCombinedSectionPlane,
       isActive,
     },
-    fragmentsBuffer
+    fragmentsBuffer,
+    selectionOptions?.fileBuffers ?? EMPTY_FILE_BUFFERS,
+    selectionOptions?.preserveIfcCoordinates ?? false,
   );
 
   const visibility = useEntityVisibility(rendererRef, loader.typeGroups, loader.levelGroups, panelOffsetPx);
   const fragmentsVisibility = useFragmentsEntityVisibility(storeRef, loader.ready);
 
-
   const selectFragmentsByIdOrGuidAndIsolate = useCallback(async (rawInput: string): Promise<boolean> => {
-    const localId = await fragmentsSelection.selectFragmentsByIdOrGuid(rawInput);
+    const input = rawInput.trim();
+    const hostElement = /^\d+$/.test(input)
+      ? findIndexedElementByHostId(loader.paramIndex, input)
+      : undefined;
+    const lookupValue = hostElement ? String(hostElement.expressId) : input;
+    const localId = await fragmentsSelection.selectFragmentsByIdOrGuid(lookupValue);
     if (localId !== null) fragmentsVisibility.isolateFragmentsElementById(localId);
     return localId !== null;
-  }, [fragmentsSelection, fragmentsVisibility]);
+  }, [loader.paramIndex, fragmentsSelection, fragmentsVisibility]);
 
-  
+  const selectByIdOrGuidWithHostId = useCallback(async (rawInput: string): Promise<boolean> => {
+    const input = rawInput.trim();
+    const hostElement = /^\d+$/.test(input)
+      ? findIndexedElementByHostId(loader.paramIndex, input)
+      : undefined;
+    if (hostElement) {
+      await selection.selectEntityById(hostElement.expressId);
+      return true;
+    }
+    return selection.selectByIdOrGuid(input);
+  }, [loader.paramIndex, selection.selectEntityById, selection.selectByIdOrGuid]);
+
+
   const flyToFragmentsElements = useCallback(async (ids: number[], instant = true) => {
     const model = storeRef.current?.fragmentsModel;
     if (!model || ids.length === 0) return;
@@ -119,7 +178,11 @@ export function useIfcModel(
   // a localId de Fragments antes de usar getMergedBox/
   // selectFragmentsGroupByLocalIds (ambas ya piden localId de por sí,
   // el nombre de la segunda lo deja explícito).
-  const selectFragmentsGroupInViewer = useCallback(async (expressIds: number[], globalIds?: (string | null)[]) => {
+  const selectFragmentsGroupInViewer = useCallback(async (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    options?: { focus?: boolean; showPopup?: boolean },
+  ) => {
     if (expressIds.length === 0) return;
     if (fragmentsVisibility.fragmentsSelectedTypes.size > 0) fragmentsVisibility.clearFragmentsSelectedTypes();
     if (fragmentsVisibility.fragmentsSelectedLevels.size > 0) fragmentsVisibility.clearFragmentsSelectedLevels();
@@ -136,8 +199,8 @@ export function useIfcModel(
     } catch (err) {
       console.warn('[useIfcModel] error al calcular el punto del grupo de Fragments:', err);
     }
-    await fragmentsSelection.selectFragmentsGroupByLocalIds(ids, ids[0], point);
-    await flyToFragmentsElements(ids, false);
+    await fragmentsSelection.selectFragmentsGroupByLocalIds(ids, ids[0], point, options);
+    if (options?.focus !== false) await flyToFragmentsElements(ids, false);
   }, [fragmentsSelection, storeRef, flyToFragmentsElements, fragmentsVisibility]);
 
   useEffect(() => {
@@ -168,10 +231,77 @@ export function useIfcModel(
     }
   }, [walk, measure, fragmentsMeasure, cross, fragmentsCross, paint, selection]);
 
-  const onPick = useCallback((expressId: number | null, point?: { x: number; y: number; z: number }) => {
-    if (expressId !== null) selection.selectEntityById(expressId, point);
-    else selection.clearSelection();
-  }, [selection.selectEntityById, selection.clearSelection]);
+  const onPick = useCallback((
+    expressId: number | null,
+    point?: { x: number; y: number; z: number },
+    event?: MouseEvent,
+  ) => {
+    if (!enableMultiSelection) {
+      if (expressId !== null) selection.selectEntityById(expressId, point);
+      else selection.clearSelection();
+      return;
+    }
+
+    if (expressId === null) {
+      multiSelectedEntitiesRef.current.clear();
+      selection.clearSelection();
+      onSelectionChange?.([]);
+      return;
+    }
+
+    void (async () => {
+      const nextSelection = event?.ctrlKey
+        ? new Map(multiSelectedEntitiesRef.current)
+        : new Map<number, string>();
+      if (event?.ctrlKey && nextSelection.has(expressId)) {
+        nextSelection.delete(expressId);
+      } else {
+        const store = storeRef.current as { client?: { getEntityDetails: (id: number) => Promise<{ globalId: string }> } } | null;
+        const details = await store?.client?.getEntityDetails(expressId);
+        if (!details?.globalId) return;
+        nextSelection.set(expressId, details.globalId);
+      }
+
+      multiSelectedEntitiesRef.current = nextSelection;
+      if (nextSelection.size === 0) {
+        selection.clearSelection();
+      } else {
+        const selectedIds = [...nextSelection.keys()];
+        const focusId = nextSelection.has(expressId)
+          ? expressId
+          : selectedIds[selectedIds.length - 1]!;
+        await selection.selectEntityById(focusId, point);
+        rendererRef.current?.setSelection?.(selectedIds);
+      }
+      onSelectionChange?.([...nextSelection.values()]);
+    })().catch((error: unknown) => {
+      console.error("[useIfcModel] no se pudo actualizar la selección múltiple:", error);
+    });
+  }, [
+    enableMultiSelection,
+    onSelectionChange,
+    selection.selectEntityById,
+    selection.clearSelection,
+    rendererRef,
+    storeRef,
+  ]);
+
+  const clearViewerSelection = useCallback(() => {
+    multiSelectedEntitiesRef.current.clear();
+    if (loader.typeGroups.length === 0 && fragmentsVisibility.fragmentsTypeGroups.length > 0) {
+      void fragmentsSelection.clearFragmentsSelection();
+    } else {
+      selection.clearSelection();
+    }
+    if (enableMultiSelection) onSelectionChange?.([]);
+  }, [
+    enableMultiSelection,
+    onSelectionChange,
+    loader.typeGroups,
+    fragmentsVisibility.fragmentsTypeGroups,
+    fragmentsSelection.clearFragmentsSelection,
+    selection.clearSelection,
+  ]);
 
 
   const onZoom = useCallback(() => {
@@ -219,6 +349,8 @@ export function useIfcModel(
     containerRef,
     ...loader,
     ...selection,
+    selectByIdOrGuid: selectByIdOrGuidWithHostId,
+    clearViewerSelection,
     ...fragmentsSelection,
     ...visibility,
     ...fragmentsVisibility,

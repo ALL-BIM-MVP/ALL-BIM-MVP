@@ -17,6 +17,7 @@ import {
   IfcStatus,
   IfcSpecialty,
   IfcDocument,
+  IfcDocumentVersion,
   IfcDocumentContext,
   ClassificationOverrideInput,
   listProjectIfcFiles,
@@ -28,12 +29,13 @@ import {
   listIfcSpecialties,
   listIfcDocuments,
   getClassificationConfig,
+  getAvailableElementoConjuntoFields,
   exportToExcel,
   getPartidasTree,
   classificationDryRun,
   getElementMetrado,
 } from '../../services/ifcfiles.service';
-import type { PartidaNode, ClassificationDryRunResult } from '../../services/ifcfiles.service';
+import type { PartidaNode, ClassificationDryRunResult, AvailableElementoConjuntoFields } from '../../services/ifcfiles.service';
 import { projectService } from '../../services/project.service';
 import { getMyModuleAccess } from '../../services/module.service';
 import type { ModuleAccess } from '../../services/module.service';
@@ -195,7 +197,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const [activePanelTab, setActivePanelTab] = useState<'resumen' | 'metrados'>('resumen');
   const [infoPopoverOpen, setInfoPopoverOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchId, setSearchId] = useState('');
@@ -261,12 +263,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const [selectedSpecialtyId, setSelectedSpecialtyId] = useState<number | null>(null);
   const [newDocumentName, setNewDocumentName] = useState('');
   const [documents, setDocuments] = useState<IfcDocument[]>([]);
+  const [currentDocumentVersions, setCurrentDocumentVersions] = useState<IfcDocumentVersion[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentSearch, setDocumentSearch] = useState('');
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
 
   // Fase 4 — overrides de clasificación en el modal de subida
   const [projectConfig, setProjectConfig] = useState<Awaited<ReturnType<typeof getClassificationConfig>> | null>(null);
+  const [availableIfcProperties, setAvailableIfcProperties] = useState<AvailableElementoConjuntoFields['ifc_properties']>([]);
   // "Usar la del proyecto (Manual)" no decía QUÉ propiedades usa eso —
   // antes había que cerrar este modal e ir a "Configuración de
   // clasificación" aparte para saberlo. En vez de mostrarlo siempre
@@ -288,6 +292,69 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   });
   const [overridePrefixMode, setOverridePrefixMode] = useState<'project' | 'custom'>('project');
   const [overridePrefix, setOverridePrefix] = useState('');
+
+  const classificationPropertyOptions = [...availableIfcProperties];
+  const configuredClassificationFields = [
+    projectConfig?.fields?.[0]?.code_property_name
+      ? { property_set: projectConfig.fields[0].code_property_set ?? '', property_name: projectConfig.fields[0].code_property_name }
+      : null,
+    projectConfig?.fields?.[0]?.description_property_name
+      ? { property_set: projectConfig.fields[0].description_property_set ?? '', property_name: projectConfig.fields[0].description_property_name }
+      : null,
+    projectConfig?.fields?.[0]?.unit_property_name
+      ? { property_set: projectConfig.fields[0].unit_property_set ?? '', property_name: projectConfig.fields[0].unit_property_name }
+      : null,
+    overrideManualFields.code_property_name
+      ? { property_set: overrideManualFields.code_property_set, property_name: overrideManualFields.code_property_name }
+      : null,
+    overrideManualFields.description_property_name
+      ? { property_set: overrideManualFields.description_property_set, property_name: overrideManualFields.description_property_name }
+      : null,
+    overrideManualFields.unit_property_name
+      ? { property_set: overrideManualFields.unit_property_set, property_name: overrideManualFields.unit_property_name }
+      : null,
+  ].filter((property): property is { property_set: string; property_name: string } => property !== null);
+  configuredClassificationFields.forEach((current) => {
+    if (!classificationPropertyOptions.some((option) =>
+      option.property_set === current.property_set && option.property_name === current.property_name
+    )) {
+      classificationPropertyOptions.push(current);
+    }
+  });
+
+  const classificationPropertyValue = (propertySet: string, propertyName: string): string =>
+    propertyName ? `${propertySet}\u0000${propertyName}` : '';
+
+  const updateOverrideProperty = (
+    propertySetKey: 'code_property_set' | 'description_property_set' | 'unit_property_set',
+    propertyNameKey: 'code_property_name' | 'description_property_name' | 'unit_property_name',
+    value: string,
+  ) => {
+    if (!value) {
+      setOverrideManualFields((previous) => ({ ...previous, [propertySetKey]: '', [propertyNameKey]: '' }));
+      return;
+    }
+    const separator = value.indexOf('\u0000');
+    setOverrideManualFields((previous) => ({
+      ...previous,
+      [propertySetKey]: separator >= 0 ? value.slice(0, separator) : '',
+      [propertyNameKey]: separator >= 0 ? value.slice(separator + 1) : value,
+    }));
+  };
+
+  const classificationPropertyOptionsFor = () => (
+    <>
+      <option value="">Seleccionar propiedad del IFC...</option>
+      {classificationPropertyOptions.map((option) => (
+        <option
+          key={`${option.property_set}\u0000${option.property_name}`}
+          value={`${option.property_set}\u0000${option.property_name}`}
+        >
+          {option.property_set ? `${option.property_set} · ` : ''}{option.property_name}
+        </option>
+      ))}
+    </>
+  );
 
   // Consolidación punto 5 — "Probar" (dry-run) el override manual antes
   // de confirmar la subida. Corre contra fileAwaitingContext (el File
@@ -350,11 +417,46 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
         .catch((err) => console.error('Error al cargar documentos IFC:', err))
         .finally(() => { if (!cancelled) setDocumentsLoading(false); });
     }
-    getClassificationConfig(projectId)
-      .then((config) => { if (!cancelled) setProjectConfig(config); })
+    Promise.all([
+      getClassificationConfig(projectId),
+      getAvailableElementoConjuntoFields(projectId),
+    ])
+      .then(([config, fields]) => {
+        if (cancelled) return;
+        setProjectConfig(config);
+        setAvailableIfcProperties(fields.ifc_properties);
+      })
       .catch((err) => console.error('Error al cargar config de clasificación:', err));
     return () => { cancelled = true; };
   }, [showDocumentModal, projectId, isReprocessFlow]);
+
+  // El panel de propiedades necesita el historial del documento IFC que
+  // realmente está abierto, no el OwnerHistory de un elemento aislado.
+  // Se consulta también al reanudar un archivo guardado, aunque el modal
+  // de subida nunca se haya abierto en esta sesión.
+  useEffect(() => {
+    if (!currentFileId || panelStatus === 'unprocessed') {
+      setCurrentDocumentVersions([]);
+      return;
+    }
+    let cancelled = false;
+    listIfcDocuments(projectId)
+      .then((list) => {
+        if (cancelled) return;
+        setDocuments(list);
+        const currentDocument = list.find((document) =>
+          document.versions.some((version) => String(version.ifc_file_id) === String(currentFileId)),
+        );
+        setCurrentDocumentVersions(currentDocument?.versions ?? []);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Error al cargar el historial de versiones IFC:', err);
+          setCurrentDocumentVersions([]);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [currentFileId, panelStatus, projectId]);
 
   const filteredDocuments = documents.filter((d) =>
     d.name.toLowerCase().includes(documentSearch.trim().toLowerCase())
@@ -1033,10 +1135,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                 fragmentsBuffer={fragmentsArrayBuffer}
                 projectId={projectId}
                 viewCubeRightOffset={panelOpen ? panelWidth : 0}
+                viewerLeftOffset={40}
                 viewCubeVisible={isActive}
                 isActive={isActive}
                 onViewElementInMetrados={handleViewElementInMetrados}
                 fileName={ifcFile?.name}
+                versionHistory={currentDocumentVersions}
+                metradosOpen={panelOpen}
+                onToggleMetrados={() => setPanelOpen((prev) => !prev)}
               />
             ) : (
               <div className="relative z-10 text-center flex flex-col items-center gap-4 px-6">
@@ -1824,7 +1930,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
                   {overrideMode === 'manual' && (
                     <div className="mt-3 pl-6 space-y-2">
-                      <div className="flex gap-2">
+                      <select
+                        value={classificationPropertyValue(overrideManualFields.code_property_set, overrideManualFields.code_property_name)}
+                        onChange={(e) => updateOverrideProperty('code_property_set', 'code_property_name', e.target.value)}
+                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
+                      >
+                        {classificationPropertyOptionsFor()}
+                      </select>
+                      <div className="hidden">
                         <input
                           type="text"
                           value={overrideManualFields.code_property_set}
@@ -1840,7 +1953,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                           className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
                         />
                       </div>
-                      <div className="flex gap-2">
+                      <select
+                        value={classificationPropertyValue(overrideManualFields.description_property_set, overrideManualFields.description_property_name)}
+                        onChange={(e) => updateOverrideProperty('description_property_set', 'description_property_name', e.target.value)}
+                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
+                      >
+                        {classificationPropertyOptionsFor()}
+                      </select>
+                      <div className="hidden">
                         <input
                           type="text"
                           value={overrideManualFields.description_property_set}
@@ -1856,7 +1976,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                           className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
                         />
                       </div>
-                      <div className="flex gap-2">
+                      <select
+                        value={classificationPropertyValue(overrideManualFields.unit_property_set, overrideManualFields.unit_property_name)}
+                        onChange={(e) => updateOverrideProperty('unit_property_set', 'unit_property_name', e.target.value)}
+                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
+                      >
+                        {classificationPropertyOptionsFor()}
+                      </select>
+                      <div className="hidden">
                         <input
                           type="text"
                           value={overrideManualFields.unit_property_set}

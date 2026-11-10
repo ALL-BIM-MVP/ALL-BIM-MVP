@@ -10,7 +10,11 @@ interface UseCameraControlsParams {
   walkStateRef: React.RefObject<{ yaw: number; pitch: number; position: any }>;
   measureModeRef: React.RefObject<boolean>;
   laserModeRef?: React.RefObject<boolean>;
-  onPick: (expressId: number | null, point?: { x: number; y: number; z: number }) => void;
+  onPick: (
+    expressId: number | null,
+    point?: { x: number; y: number; z: number },
+    event?: MouseEvent,
+  ) => void;
   onZoom?: () => void;
   onZoomEnd?: () => void;
   onMeasureMouseDown: (clientX: number, clientY: number) => boolean;
@@ -209,7 +213,7 @@ export function useCameraControls(params: UseCameraControlsParams) {
         const y = (e.clientY - rect.top) * scaleY;
         try {
           const hit = await renderer.pick(x, y);
-          onPick(hit ? hit.expressId : null, hit?.point);
+          onPick(hit ? hit.expressId : null, hit?.point, e);
         } catch (err) {
           console.warn('Error en pick:', err);
         }

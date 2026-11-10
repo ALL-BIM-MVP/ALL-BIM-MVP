@@ -19,6 +19,26 @@ export interface PendingScreenshot {
   previewUrl: string;
 }
 
+const unwrapModelValue = (value: any): any => value && typeof value === 'object' && 'value' in value ? value.value : value;
+
+const modelQuantityValue = (quantity: any): any => {
+  for (const field of ['LengthValue', 'AreaValue', 'VolumeValue', 'CountValue', 'WeightValue', 'TimeValue', 'NumberValue']) {
+    if (quantity?.[field] !== undefined && quantity?.[field] !== null) return unwrapModelValue(quantity[field]);
+  }
+  return unwrapModelValue(quantity?.Value ?? '');
+};
+
+const modelPropertyRows = (pset: any): { name: string; value: string }[] => [
+  ...(Array.isArray(pset?.HasProperties) ? pset.HasProperties.map((prop: any) => ({
+    name: unwrapModelValue(prop?.Name) ?? '',
+    value: String(unwrapModelValue(prop?.NominalValue) ?? ''),
+  })) : []),
+  ...(Array.isArray(pset?.Quantities) ? pset.Quantities.map((quantity: any) => ({
+    name: unwrapModelValue(quantity?.Name) ?? '',
+    value: String(modelQuantityValue(quantity) ?? ''),
+  })) : []),
+].filter((property) => property.name !== '');
+
 interface ModelLoaderRefs {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -40,7 +60,9 @@ export function useModelLoader(
   refs: ModelLoaderRefs,
   options: UseModelLoaderOptions = {},
 
-  fragmentsBuffer: ArrayBuffer | null = null
+  fragmentsBuffer: ArrayBuffer | null = null,
+  fileBuffers: ArrayBuffer[] = [],
+  preserveIfcCoordinates = false,
 ) {
   const { canvasRef, containerRef, rendererRef, storeRef, modelBoundsRef } = refs;
   const { onFrame, getClearColor, getSectionPlane, isActive = true } = options;
@@ -68,9 +90,14 @@ export function useModelLoader(
     let client: IfcWorkerClient | null = null;
     let fragmentsInstance: FragmentsModels | null = null;
     let fragmentsObject: THREE.Object3D | null = null;
+    const modelBuffers = fileBuffers.length > 0 ? fileBuffers : fileBuffer ? [fileBuffer] : [];
+    let combinedBounds: ModelBounds | null = null;
+    let allTypeGroups: TypeGroup[] = [];
+    let allLevelGroups: LevelGroup[] = [];
+    let renderLoopStarted = false;
 
     const loadModel = async () => {
-      if ((!fileBuffer && !fragmentsBuffer) || !canvasRef.current || !containerRef.current) {
+      if ((modelBuffers.length === 0 && !fragmentsBuffer) || !canvasRef.current || !containerRef.current) {
         setDebugInfo('Esperando archivo IFC...');
         return;
       }
@@ -247,6 +274,9 @@ export function useModelLoader(
                   attributesDefault: true,
                   relations: {
                     IsDefinedBy: { attributes: true, relations: true },
+                    IsTypedBy: { attributes: true, relations: true },
+                    HasPropertySets: { attributes: true, relations: true },
+                    HasProperties: { attributes: true, relations: true },
                     DefinesOccurrence: { attributes: false, relations: false },
                     ObjectTypeOf: { attributes: false, relations: false },
                   },
@@ -255,15 +285,40 @@ export function useModelLoader(
                   const expressId = batch[j];
                   const elementName = data?.Name?.value ?? `#${expressId}`;
                   const typeName = data?._category?.value ?? '';
-                  const psets = Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [];
+                  const instancePsets = Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [];
+                  // Fragments expone IFCRELDEFINESBYTYPE bajo IsDefinedBy
+                  // del elemento; IsTypedBy corresponde a la lectura directa
+                  // del IFC con web-ifc. Revisamos ambos formatos para que
+                  // los parámetros de tipo también entren al buscador.
+                  const typePsets = (Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [])
+                    .flatMap((relatedObject: any) => [
+                      ...(Array.isArray(relatedObject?.HasPropertySets) ? relatedObject.HasPropertySets : []),
+                      ...(Array.isArray(relatedObject?.RelatingType) ? relatedObject.RelatingType : [])
+                        .flatMap((typeObject: any) => Array.isArray(typeObject?.HasPropertySets)
+                          ? typeObject.HasPropertySets
+                          : []),
+                    ]);
+                  const legacyTypePsets = (Array.isArray(data?.IsTypedBy) ? data.IsTypedBy : [])
+                    .flatMap((relation: any) => Array.isArray(relation?.RelatingType)
+                      ? relation.RelatingType
+                      : relation?.RelatingType ? [relation.RelatingType] : [relation])
+                    .flatMap((typeObject: any) => Array.isArray(typeObject?.HasPropertySets)
+                      ? typeObject.HasPropertySets
+                      : []);
+                  const psets = [
+                    ...instancePsets,
+                    ...[...typePsets, ...legacyTypePsets]
+                      .map((pset: any) => ({ ...pset, Name: { value: 'Datos de Tipo' } })),
+                  ];
                   for (const pset of psets) {
-                    if (!Array.isArray(pset?.HasProperties)) continue;
+                    const rows = modelPropertyRows(pset);
+                    if (rows.length === 0) continue;
                     const category = pset?.Name?.value ?? 'General';
-                    for (const prop of pset.HasProperties) {
+                    for (const prop of rows) {
                       index.push({
                         expressId, elementName, typeName, category,
-                        paramName: prop?.Name?.value ?? '',
-                        paramValue: String(prop?.NominalValue?.value ?? ''),
+                        paramName: prop.name,
+                        paramValue: prop.value,
                       });
                     }
                   }
@@ -279,7 +334,7 @@ export function useModelLoader(
           return;
         }
 
-        if (!fileBuffer) return; // el guard de arriba ya asegura que uno de los dos vino
+        if (modelBuffers.length === 0) return; // el guard de arriba ya asegura que uno de los dos vino
 
         setDebugInfo('Inicializando web-ifc (worker)...');
         client = new IfcWorkerClient();
@@ -289,12 +344,10 @@ export function useModelLoader(
         controller = new ThreeSceneController(canvas);
         rendererRef.current = controller;
 
-        const bufferForWorker = fileBuffer.slice(0);
-
         await new Promise<void>((resolve, reject) => {
           if (!client) { reject(new Error('No se pudo inicializar el worker de IFC.')); return; }
 
-          client.openModel(bufferForWorker, {
+          void client.openModels(modelBuffers.map((buffer) => buffer.slice(0)), {
             onProgress: (percent, label) => {
               if (!isMounted) return;
               setProgress(percent);
@@ -311,41 +364,46 @@ export function useModelLoader(
               }
               setProgress(85);
 
-              setTypeGroups(groups);
-              setLevelGroups(levels ?? []);
+              allTypeGroups = [...allTypeGroups, ...groups];
+              allLevelGroups = [...allLevelGroups, ...(levels ?? [])];
+              setTypeGroups(allTypeGroups);
+              setLevelGroups(allLevelGroups);
 
               const bounds = computeBoundsFromMeshes(meshes);
-              modelBoundsRef.current = bounds;
-              controller.setModelBounds(bounds);
+              combinedBounds = mergeModelBounds(combinedBounds, bounds);
+              modelBoundsRef.current = combinedBounds;
+              controller.setModelBounds(combinedBounds);
 
               controller.loadGeometry(meshes);
               controller.fitToView();
 
-              let lastTime = performance.now();
-              const renderLoop = () => {
-                if (!isMounted || !controller) return;
+              if (!renderLoopStarted) {
+                renderLoopStarted = true;
+                let lastTime = performance.now();
+                const renderLoop = () => {
+                  if (!isMounted || !controller) return;
 
-                
-                if (!isActiveRef.current) {
-                  lastTime = performance.now();
+                  if (!isActiveRef.current) {
+                    lastTime = performance.now();
+                    rafId = requestAnimationFrame(renderLoop);
+                    return;
+                  }
+
+                  const now = performance.now();
+                  const dt = Math.min((now - lastTime) / 1000, 0.1);
+                  lastTime = now;
+
+                  onFrame?.(dt);
+                  controller.getCamera().update(dt);
+
+                  controller.render({
+                    clearColor: getClearColor?.() ?? [0.9333, 0.9333, 0.9333, 1],
+                    sectionPlane: getSectionPlane?.(),
+                  });
                   rafId = requestAnimationFrame(renderLoop);
-                  return;
-                }
-
-                const now = performance.now();
-                const dt = Math.min((now - lastTime) / 1000, 0.1);
-                lastTime = now;
-
-                onFrame?.(dt);
-                controller.getCamera().update(dt);
-
-                controller.render({
-                  clearColor: getClearColor?.() ?? [0.9333, 0.9333, 0.9333, 1],
-                  sectionPlane: getSectionPlane?.(),
-                });
-                rafId = requestAnimationFrame(renderLoop);
-              };
-              renderLoop();
+                };
+                renderLoop();
+              }
 
               const resizeCanvasToContainer = () => {
                 const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -372,7 +430,6 @@ export function useModelLoader(
                 } catch { /* indexado opcional */ }
               }, 1000);
 
-              resolve();
               void expressIdToTypeEntries;
             },
 
@@ -382,9 +439,9 @@ export function useModelLoader(
             },
 
             onDetailDone: () => {
-              // Detalle terminado
+              resolve();
             },
-          });
+          }, { coordinateToOrigin: !preserveIfcCoordinates }).catch(reject);
         });
       } catch (err) {
         if (!isMounted) return;
@@ -417,7 +474,7 @@ export function useModelLoader(
         URL.revokeObjectURL(pendingScreenshotRef.current.previewUrl);
       }
     };
-  }, [fileBuffer, fragmentsBuffer]);
+  }, [fileBuffer, fragmentsBuffer, fileBuffers, preserveIfcCoordinates]);
 
   const handleFitToView = useCallback(() => rendererRef.current?.fitToView?.(), [rendererRef]);
 
@@ -518,6 +575,23 @@ function computeBoundsFromMeshes(meshes: THREE.Mesh[]): ModelBounds | null {
   return {
     min: { x: box.min.x, y: box.min.y, z: box.min.z },
     max: { x: box.max.x, y: box.max.y, z: box.max.z },
+  };
+}
+
+function mergeModelBounds(current: ModelBounds | null, next: ModelBounds | null): ModelBounds | null {
+  if (!current) return next;
+  if (!next) return current;
+  return {
+    min: {
+      x: Math.min(current.min.x, next.min.x),
+      y: Math.min(current.min.y, next.min.y),
+      z: Math.min(current.min.z, next.min.z),
+    },
+    max: {
+      x: Math.max(current.max.x, next.max.x),
+      y: Math.max(current.max.y, next.max.y),
+      z: Math.max(current.max.z, next.max.z),
+    },
   };
 }
 

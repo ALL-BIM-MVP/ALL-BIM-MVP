@@ -34,6 +34,7 @@ class OrbitCameraController {
   private spherical = new THREE.Spherical(10, Math.PI / 3, Math.PI / 4);
   private animStart: { target: THREE.Vector3; spherical: THREE.Spherical } | null = null;
   private animEnd: { target: THREE.Vector3; spherical: THREE.Spherical } | null = null;
+  private orbitTargetAnim: { start: THREE.Vector3; end: THREE.Vector3; t: number } | null = null;
   private animT = 1;
 
   constructor(aspect: number) {
@@ -60,9 +61,17 @@ class OrbitCameraController {
     this.camera.updateMatrixWorld(true);
   }
 
+  private cancelOrbitTargetAnimation() {
+    if (!this.orbitTargetAnim) return;
+    const offset = this.camera.position.clone().sub(this.target);
+    if (offset.lengthSq() > 1e-8) this.spherical.setFromVector3(offset);
+    this.orbitTargetAnim = null;
+  }
+
   // proximity: distancia real a la geometría más cercana adelante de la
   // cámara — sin ella, velocidad normal.
   orbit(deltaX: number, deltaY: number, proximity = Infinity) {
+    this.cancelOrbitTargetAnimation();
     if (!Number.isFinite(proximity)) proximity = Infinity;
     const s = 0.006 * Math.max(0.02, Math.min(1, proximity / 7));
     this.spherical.theta -= deltaX * s;
@@ -71,6 +80,7 @@ class OrbitCameraController {
   }
 
   pan(deltaX: number, deltaY: number, proximity = Infinity) {
+    this.cancelOrbitTargetAnimation();
     const distanceFactor = Number.isFinite(proximity)
       ? Math.min(1, proximity / PAN_NEAR_DISTANCE)
       : 1;
@@ -91,6 +101,7 @@ class OrbitCameraController {
   // hacia donde apunta el cursor en cada paso de zoom, en vez de quedarse
   // siempre centrado en el mismo lugar.
   zoom(deltaY: number, mouseX?: number, mouseY?: number, viewWidth?: number, viewHeight?: number, proximity = Infinity) {
+    this.cancelOrbitTargetAnimation();
     if (!Number.isFinite(proximity)) proximity = Infinity;
     const proximityFactor = Math.min(1, proximity / ZOOM_NEAR_DISTANCE);
     const zoomSpeed = THREE.MathUtils.lerp(ZOOM_SPEED_NEAR, ZOOM_SPEED_FAR, proximityFactor);
@@ -137,6 +148,7 @@ class OrbitCameraController {
   }
 
   setPresetView(preset: ViewPreset, bounds: ModelBounds) {
+    this.cancelOrbitTargetAnimation();
     const center = new THREE.Vector3(
       (bounds.min.x + bounds.max.x) / 2,
       (bounds.min.y + bounds.max.y) / 2,
@@ -174,6 +186,7 @@ class OrbitCameraController {
   }
 
   flyToPoint(point: { x: number; y: number; z: number }, radius = 5, instant = false) {
+    this.cancelOrbitTargetAnimation();
     const targetVec = new THREE.Vector3(point.x, point.y, point.z);
 
     if (instant) {
@@ -196,6 +209,21 @@ class OrbitCameraController {
   }
 
   update(dt: number) {
+    if (this.orbitTargetAnim) {
+      const animation = this.orbitTargetAnim;
+      animation.t = Math.min(1, animation.t + dt / 0.28);
+      const e = 1 - Math.pow(1 - animation.t, 3);
+      this.target.copy(animation.start).lerp(animation.end, e);
+      this.camera.up.copy(UP);
+      this.camera.lookAt(this.target);
+      this.camera.updateMatrixWorld(true);
+      if (animation.t >= 1) {
+        this.orbitTargetAnim = null;
+        const offset = this.camera.position.clone().sub(this.target);
+        if (offset.lengthSq() > 1e-8) this.spherical.setFromVector3(offset);
+      }
+    }
+
     if (!this.animStart || !this.animEnd) return;
     this.animT = Math.min(1, this.animT + dt / 1.2);
     const e = 1 - Math.pow(1 - this.animT, 3);
@@ -232,8 +260,34 @@ class OrbitCameraController {
   // usado por la compensación exacta del panel (applyPanelCompensation),
   // que necesita mover el punto de mira sin cambiar el nivel de zoom.
   recenter(x: number, y: number, z: number) {
+    this.cancelOrbitTargetAnimation();
     this.target.set(x, y, z);
     this.syncFromSpherical();
+  }
+
+  // Cambia el centro de órbita sin trasladar la cámara. Se usa al
+  // seleccionar otro elemento: la vista conserva la posición actual y solo
+  // actualiza el punto hacia el que mira y alrededor del cual girará.
+  setOrbitTarget(x: number, y: number, z: number) {
+    this.cancelOrbitTargetAnimation();
+    this.target.set(x, y, z);
+    const offset = this.camera.position.clone().sub(this.target);
+    if (offset.lengthSq() > 1e-8) this.spherical.setFromVector3(offset);
+    this.camera.up.copy(UP);
+    this.camera.lookAt(this.target);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  // Cambia el centro de órbita sin producir ningún movimiento visible al
+  // seleccionar. La cámara conserva posición y orientación; el siguiente
+  // arrastre ya orbita alrededor del nuevo objetivo.
+  setOrbitTargetSmooth(x: number, y: number, z: number) {
+    this.animStart = null;
+    this.animEnd = null;
+    this.cancelOrbitTargetAnimation();
+    this.target.set(x, y, z);
+    const offset = this.camera.position.clone().sub(this.target);
+    if (offset.lengthSq() > 1e-8) this.spherical.setFromVector3(offset);
   }
 
   setFromWalkState(position: { x: number; y: number; z: number }, yaw: number, pitch: number, lookDist = 5) {

@@ -5,6 +5,10 @@ import type { SelectedEntity } from '../types';
 
 interface ScreenPos { x: number; y: number; }
 
+interface GroupSelectionOptions {
+  showPopup?: boolean;
+}
+
 const HIGHLIGHT_MATERIAL = {
   color: new THREE.Color(0x00e5ff),
   renderedFaces: 1, // RenderedFaces.TWO — ambas caras, para que no "desaparezca" en superficies finas
@@ -12,17 +16,149 @@ const HIGHLIGHT_MATERIAL = {
   transparent: false,
 } as const;
 
-function itemDataToSelectedEntity(localId: number, data: Record<string, any>): SelectedEntity {
-  const isDefinedBy = Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [];
-  const propertySets = isDefinedBy
-    .filter((pset: any) => Array.isArray(pset?.HasProperties))
+const unwrapIfcValue = (value: any): any => value && typeof value === 'object' && 'value' in value ? value.value : value;
+
+const asArray = (value: any): any[] => Array.isArray(value) ? value : value ? [value] : [];
+
+const quantityValue = (quantity: any): any => {
+  for (const field of ['LengthValue', 'AreaValue', 'VolumeValue', 'CountValue', 'WeightValue', 'TimeValue', 'NumberValue']) {
+    if (quantity?.[field] !== undefined && quantity?.[field] !== null) {
+      return unwrapIfcValue(quantity[field]);
+    }
+  }
+  return unwrapIfcValue(quantity?.Value ?? '');
+};
+
+const propertyRows = (pset: any): { name: string; value: any }[] => [
+  ...asArray(pset?.HasProperties).map((prop) => ({
+    name: unwrapIfcValue(prop?.Name) ?? '',
+    value: unwrapIfcValue(prop?.NominalValue ?? ''),
+  })),
+  ...asArray(pset?.Quantities).map((quantity) => ({
+    name: unwrapIfcValue(quantity?.Name) ?? '',
+    value: quantityValue(quantity),
+  })),
+].filter((property) => property.name !== '');
+
+const propertySetViews = (propertySets: any[], scope: 'instance' | 'type') =>
+  propertySets
+    .filter((pset: any) => asArray(pset?.HasProperties).length > 0 || asArray(pset?.Quantities).length > 0)
     .map((pset: any) => ({
-      name: pset?.Name?.value ?? 'Sin nombre',
-      properties: (pset.HasProperties as any[]).map((prop) => ({
-        name: prop?.Name?.value ?? '',
-        value: prop?.NominalValue?.value ?? '',
-      })),
+      name: unwrapIfcValue(pset?.Name) ?? 'Sin nombre',
+      scope,
+      properties: propertyRows(pset),
     }));
+
+const typeObjectsFromData = (data: Record<string, any>): any[] => {
+  const result: any[] = [];
+  const seen = new Set<any>();
+  const addTypeObject = (candidate: any) => {
+    if (!candidate || typeof candidate !== 'object' || seen.has(candidate)) return;
+    const category = String(unwrapIfcValue(candidate?._category) ?? '').toUpperCase();
+    const looksLikeType = Boolean(
+      candidate?.HasPropertySets ||
+      candidate?.ApplicableOccurrence ||
+      candidate?.PredefinedType ||
+      category.endsWith('TYPE'),
+    );
+    if (looksLikeType) {
+      seen.add(candidate);
+      result.push(candidate);
+    }
+  };
+  // Fragments normaliza IFCRELDEFINESBYTYPE con la relación inversa
+  // `IsDefinedBy` del elemento. En la lectura directa con web-ifc la
+  // misma relación aparece como `IsTypedBy`, por eso no debemos depender
+  // únicamente de este último nombre.
+  for (const relatedObject of asArray(data?.IsDefinedBy)) {
+    addTypeObject(relatedObject);
+    for (const typeObject of asArray(relatedObject?.RelatingType)) addTypeObject(typeObject);
+  }
+  for (const relatedObject of asArray(data?.ObjectTypeOf)) {
+    addTypeObject(relatedObject);
+    for (const typeObject of asArray(relatedObject?.RelatingType)) addTypeObject(typeObject);
+  }
+  // Compatibilidad con versiones/lecturas que sí entregan IsTypedBy.
+  for (const relation of asArray(data?.IsTypedBy)) {
+    addTypeObject(relation);
+    for (const typeObject of asArray(relation?.RelatingType ?? relation)) addTypeObject(typeObject);
+  }
+  return result;
+};
+
+const typePropertySets = (data: Record<string, any>): any[] =>
+  typeObjectsFromData(data).flatMap((typeObject) => asArray(typeObject?.HasPropertySets));
+
+const typeAttributeViews = (data: Record<string, any>) => {
+  const ignored = new Set([
+    '_category', '_localId', '_guid', 'OwnerHistory', 'HasPropertySets',
+    'ObjectTypeOf', 'IsDefinedBy', 'IsTypedBy', 'RepresentationMaps',
+  ]);
+  const properties: { name: string; value: any }[] = [];
+  const seen = new Set<string>();
+
+  for (const typeObject of typeObjectsFromData(data)) {
+    const typeGuid = unwrapIfcValue(typeObject?._guid);
+    if (typeGuid && !seen.has('Tipo IfcGUID')) {
+      properties.push({ name: 'Tipo IfcGUID', value: typeGuid });
+      seen.add('Tipo IfcGUID');
+    }
+    for (const [name, rawValue] of Object.entries(typeObject ?? {})) {
+      if (ignored.has(name) || seen.has(name)) continue;
+      const value = unwrapIfcValue(rawValue);
+      if (value === null || value === undefined || typeof value === 'object') continue;
+      properties.push({ name, value });
+      seen.add(name);
+    }
+  }
+
+  return properties.length > 0
+    ? [{ name: 'Datos de Tipo', scope: 'type' as const, properties }]
+    : [];
+};
+
+const formatIfcHistoryDate = (value: any): string => {
+  const timestamp = Number(unwrapIfcValue(value));
+  return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toLocaleDateString() : String(unwrapIfcValue(value) ?? '');
+};
+
+const readIfcPerson = (value: any): string => {
+  const person = unwrapIfcValue(value);
+  if (!person || typeof person !== 'object') return String(person ?? '');
+  return [person.GivenName, person.FamilyName, person.Name]
+    .map(unwrapIfcValue)
+    .filter(Boolean)
+    .join(' ');
+};
+
+const readIfcApplication = (value: any): string => {
+  const application = unwrapIfcValue(value);
+  if (!application || typeof application !== 'object') return String(application ?? '');
+  return String(unwrapIfcValue(application.ApplicationFullName ?? application.ApplicationIdentifier ?? application.Name) ?? '');
+};
+
+function itemDataOwnerHistory(data: Record<string, any>): SelectedEntity['ownerHistory'] {
+  const history = unwrapIfcValue(data?.OwnerHistory);
+  if (!history || typeof history !== 'object') return null;
+  return {
+    creationDate: formatIfcHistoryDate(history.CreationDate),
+    owningUser: readIfcPerson(history.OwningUser),
+    owningApplication: readIfcApplication(history.OwningApplication),
+    changeAction: String(unwrapIfcValue(history.ChangeAction) ?? ''),
+    lastModifiedDate: formatIfcHistoryDate(history.LastModifiedDate),
+    lastModifyingUser: readIfcPerson(history.LastModifyingUser),
+    lastModifyingApplication: readIfcApplication(history.LastModifyingApplication),
+    state: String(unwrapIfcValue(history.State) ?? ''),
+  };
+}
+
+function itemDataToSelectedEntity(localId: number, data: Record<string, any>): SelectedEntity {
+  const isDefinedBy = asArray(data?.IsDefinedBy);
+  const propertySets = [
+    ...propertySetViews(isDefinedBy, 'instance'),
+    ...typeAttributeViews(data),
+    ...propertySetViews(typePropertySets(data), 'type'),
+  ];
 
   return {
     expressId: localId, // reutiliza el campo para que PropertiesPanel muestre el #id sin cambios
@@ -36,7 +172,7 @@ function itemDataToSelectedEntity(localId: number, data: Record<string, any>): S
     area: null,
     objectType: data?.ObjectType?.value ?? '',
     tag: data?.Tag?.value ?? '',
-    ownerHistory: null,
+    ownerHistory: itemDataOwnerHistory(data),
     materials: [],
     loadingDetails: false,
   };
@@ -48,10 +184,13 @@ export function useFragmentsSelection(
   canvasRef: React.RefObject<HTMLCanvasElement | null>,
 
   suppressedRef?: React.RefObject<boolean>,
-  suppressedRef2?: React.RefObject<boolean>
+  suppressedRef2?: React.RefObject<boolean>,
+  enableMultiSelection = false,
+  onSelectionChange?: (globalIds: string[]) => void,
 ) {
 
   const selectedLocalIdsRef = useRef<number[]>([]);
+  const globalIdByLocalIdRef = useRef<Map<number, string>>(new Map());
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
 
   const [popupVisible, setPopupVisible] = useState(false);
@@ -84,35 +223,131 @@ export function useFragmentsSelection(
       try {
         const result = await model.raycast({ camera, mouse, dom: canvas });
 
-        if (selectedLocalIdsRef.current.length > 0) {
-          await model.resetHighlight(selectedLocalIdsRef.current);
+        // Centra la órbita en el elemento completo, no en el centro general
+        // del modelo. El vuelo conserva la orientación actual y solo cambia
+        // el objetivo y la distancia para que el elemento quede enfocado.
+        if (result) {
+          try {
+            const box = await model.getMergedBox([result.localId]);
+            if (box && !box.isEmpty()) {
+              const center = box.getCenter(new THREE.Vector3());
+              // Reubica únicamente el objetivo de órbita y conserva la
+              // distancia actual de la cámara: seleccionar no hace zoom.
+              rendererRef.current?.getCamera?.()?.setOrbitTargetSmooth?.(
+                center.x, center.y, center.z
+              );
+            }
+          } catch (error) {
+            console.warn('[useFragmentsSelection] no se pudo centrar la órbita:', error);
+          }
         }
 
-        if (result) {
-          await model.highlight([result.localId], HIGHLIGHT_MATERIAL);
-          selectedLocalIdsRef.current = [result.localId];
+        if (!enableMultiSelection) {
+          if (selectedLocalIdsRef.current.length > 0) {
+            await model.resetHighlight(selectedLocalIdsRef.current);
+          }
 
-          // DefinesOccurrence/ObjectTypeOf en false: sin esto, IsDefinedBy
-          // con relations:true arrastra una referencia circular de vuelta
-          // al propio elemento (confirmado en vivo — options confirmadas,
-          // no un ajuste "por las dudas").
-          const [data] = await model.getItemsData([result.localId], {
-            attributesDefault: true,
-            relations: {
-              IsDefinedBy: { attributes: true, relations: true },
-              DefinesOccurrence: { attributes: false, relations: false },
-              ObjectTypeOf: { attributes: false, relations: false },
-            },
-          } as any);
-          setSelectedEntity(itemDataToSelectedEntity(result.localId, data ?? {}));
-          selectedPointRef.current = { x: result.point.x, y: result.point.y, z: result.point.z };
-          setPopupVisible(true);
-        } else {
+          if (result) {
+            await model.highlight([result.localId], HIGHLIGHT_MATERIAL);
+            selectedLocalIdsRef.current = [result.localId];
+
+            const [data] = await model.getItemsData([result.localId], {
+              attributesDefault: true,
+              relations: {
+                IsDefinedBy: { attributes: true, relations: true },
+                IsTypedBy: { attributes: true, relations: true },
+                HasPropertySets: { attributes: true, relations: true },
+                HasProperties: { attributes: true, relations: true },
+                DefinesOccurrence: { attributes: false, relations: false },
+                ObjectTypeOf: { attributes: false, relations: false },
+                OwnerHistory: { attributes: true, relations: true },
+              },
+            } as any);
+            setSelectedEntity(itemDataToSelectedEntity(result.localId, data ?? {}));
+            selectedPointRef.current = { x: result.point.x, y: result.point.y, z: result.point.z };
+            setPopupVisible(true);
+          } else {
+            selectedLocalIdsRef.current = [];
+            setSelectedEntity(null);
+            selectedPointRef.current = null;
+            setPopupVisible(false);
+            setPopupScreenPos(null);
+          }
+        } else if (!result) {
+          if (selectedLocalIdsRef.current.length > 0) {
+            await model.resetHighlight(selectedLocalIdsRef.current);
+          }
           selectedLocalIdsRef.current = [];
+          globalIdByLocalIdRef.current.clear();
           setSelectedEntity(null);
           selectedPointRef.current = null;
           setPopupVisible(false);
           setPopupScreenPos(null);
+          onSelectionChange?.([]);
+        } else {
+          const [clickedData] = await model.getItemsData([result.localId], {
+            attributesDefault: true,
+            relations: {
+              IsDefinedBy: { attributes: true, relations: true },
+              IsTypedBy: { attributes: true, relations: true },
+              HasPropertySets: { attributes: true, relations: true },
+              HasProperties: { attributes: true, relations: true },
+              DefinesOccurrence: { attributes: false, relations: false },
+              ObjectTypeOf: { attributes: false, relations: false },
+              OwnerHistory: { attributes: true, relations: true },
+            },
+          } as any);
+          const clickedEntity = itemDataToSelectedEntity(result.localId, clickedData ?? {});
+          const selected = e.ctrlKey
+            ? new Set(selectedLocalIdsRef.current)
+            : new Set<number>();
+          if (e.ctrlKey && selected.has(result.localId)) {
+            selected.delete(result.localId);
+            globalIdByLocalIdRef.current.delete(result.localId);
+          } else {
+            selected.add(result.localId);
+            globalIdByLocalIdRef.current.set(result.localId, clickedEntity.globalId);
+          }
+
+          if (selectedLocalIdsRef.current.length > 0) {
+            await model.resetHighlight(selectedLocalIdsRef.current);
+          }
+          selectedLocalIdsRef.current = [...selected];
+          if (selectedLocalIdsRef.current.length > 0) {
+            await model.highlight(selectedLocalIdsRef.current, HIGHLIGHT_MATERIAL);
+            const focusedId = selected.has(result.localId)
+              ? result.localId
+              : selectedLocalIdsRef.current[selectedLocalIdsRef.current.length - 1]!;
+            if (focusedId !== result.localId) {
+              const [focusedData] = await model.getItemsData([focusedId], {
+                attributesDefault: true,
+                relations: {
+                  IsDefinedBy: { attributes: true, relations: true },
+                  IsTypedBy: { attributes: true, relations: true },
+                  HasPropertySets: { attributes: true, relations: true },
+                  HasProperties: { attributes: true, relations: true },
+                  DefinesOccurrence: { attributes: false, relations: false },
+                  ObjectTypeOf: { attributes: false, relations: false },
+                  OwnerHistory: { attributes: true, relations: true },
+                },
+              } as any);
+              setSelectedEntity(itemDataToSelectedEntity(focusedId, focusedData ?? {}));
+            } else {
+              setSelectedEntity(clickedEntity);
+            }
+            selectedPointRef.current = { x: result.point.x, y: result.point.y, z: result.point.z };
+            setPopupVisible(true);
+          } else {
+            setSelectedEntity(null);
+            selectedPointRef.current = null;
+            setPopupVisible(false);
+            setPopupScreenPos(null);
+          }
+          onSelectionChange?.(
+            selectedLocalIdsRef.current
+              .map((localId) => globalIdByLocalIdRef.current.get(localId) ?? "")
+              .filter(Boolean),
+          );
         }
         await storeRef.current?.fragments?.update(true);
       } catch (err) {
@@ -128,7 +363,7 @@ export function useFragmentsSelection(
       canvas.removeEventListener('mousedown', onMouseDown);
       canvas.removeEventListener('click', onClick);
     };
-  }, [rendererRef, storeRef, canvasRef, suppressedRef, suppressedRef2]);
+  }, [rendererRef, storeRef, canvasRef, suppressedRef, suppressedRef2, enableMultiSelection, onSelectionChange]);
 
   // Resalta un GRUPO de ids a la vez (todos con el mismo
   // HIGHLIGHT_MATERIAL) y muestra en el popup las propiedades de
@@ -145,7 +380,8 @@ export function useFragmentsSelection(
   const selectFragmentsGroupByLocalIds = useCallback(async (
     ids: number[],
     primaryId: number,
-    worldPoint: { x: number; y: number; z: number }
+    worldPoint: { x: number; y: number; z: number },
+    options?: GroupSelectionOptions,
   ) => {
     const model = storeRef.current?.fragmentsModel;
     if (!model || ids.length === 0) return;
@@ -156,17 +392,28 @@ export function useFragmentsSelection(
     await model.highlight(ids, HIGHLIGHT_MATERIAL);
     selectedLocalIdsRef.current = ids;
 
-    const [data] = await model.getItemsData([primaryId], {
-      attributesDefault: true,
-      relations: {
-        IsDefinedBy: { attributes: true, relations: true },
-        DefinesOccurrence: { attributes: false, relations: false },
-        ObjectTypeOf: { attributes: false, relations: false },
-      },
-    } as any);
-    setSelectedEntity(itemDataToSelectedEntity(primaryId, data ?? {}));
-    selectedPointRef.current = worldPoint;
-    setPopupVisible(true);
+    if (options?.showPopup === false) {
+      setSelectedEntity(null);
+      selectedPointRef.current = null;
+      setPopupVisible(false);
+      setPopupScreenPos(null);
+    } else {
+      const [data] = await model.getItemsData([primaryId], {
+        attributesDefault: true,
+        relations: {
+          IsDefinedBy: { attributes: true, relations: true },
+          IsTypedBy: { attributes: true, relations: true },
+          HasPropertySets: { attributes: true, relations: true },
+          HasProperties: { attributes: true, relations: true },
+          DefinesOccurrence: { attributes: false, relations: false },
+          ObjectTypeOf: { attributes: false, relations: false },
+          OwnerHistory: { attributes: true, relations: true },
+        },
+      } as any);
+      setSelectedEntity(itemDataToSelectedEntity(primaryId, data ?? {}));
+      selectedPointRef.current = worldPoint;
+      setPopupVisible(true);
+    }
     await storeRef.current?.fragments?.update(true);
   }, [storeRef]);
 
@@ -247,6 +494,7 @@ export function useFragmentsSelection(
       }
     }
     selectedLocalIdsRef.current = [];
+    globalIdByLocalIdRef.current.clear();
     setSelectedEntity(null);
     selectedPointRef.current = null;
     setPopupVisible(false);

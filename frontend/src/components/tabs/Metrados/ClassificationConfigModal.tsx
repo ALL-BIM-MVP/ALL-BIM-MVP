@@ -4,9 +4,11 @@ import { createPortal } from 'react-dom';
 import { X, Loader2, Lock, Unlock, AlertTriangle, Eye } from 'lucide-react';
 import {
   getClassificationConfig,
+  getAvailableElementoConjuntoFields,
   setClassificationConfig,
   ClassificationConfig,
   ClassificationConfigInput,
+  AvailableElementoConjuntoFields,
 } from '../../../services/ifcfiles.service';
 
 interface ClassificationConfigModalProps {
@@ -34,6 +36,7 @@ const ClassificationConfigModal: React.FC<ClassificationConfigModalProps> = ({
   canManageLocks = false,
 }) => {
   const [config, setConfig] = useState<ClassificationConfig | null>(null);
+  const [availableProperties, setAvailableProperties] = useState<AvailableElementoConjuntoFields['ifc_properties']>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,9 +46,14 @@ const ClassificationConfigModal: React.FC<ClassificationConfigModalProps> = ({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    getClassificationConfig(projectId)
-      .then((data) => {
-        if (!cancelled) setConfig(data);
+    Promise.all([
+      getClassificationConfig(projectId),
+      getAvailableElementoConjuntoFields(projectId),
+    ])
+      .then(([data, fields]) => {
+        if (cancelled) return;
+        setConfig(data);
+        setAvailableProperties(fields.ifc_properties);
       })
       .catch((err: any) => {
         if (!cancelled) setError(err.message || 'Error al cargar la configuración.');
@@ -167,6 +175,67 @@ const ClassificationConfigModal: React.FC<ClassificationConfigModalProps> = ({
     unit_property_name: null,
   };
 
+  // Conserva en la lista la configuración actual aunque esa propiedad ya no
+  // exista en los IFC vigentes del proyecto.
+  const propertyOptions = [...availableProperties];
+  [
+    { property_set: field.code_property_set, property_name: field.code_property_name },
+    { property_set: field.description_property_set, property_name: field.description_property_name },
+    { property_set: field.unit_property_set, property_name: field.unit_property_name },
+  ].forEach((current) => {
+    if (!current.property_name) return;
+    const exists = propertyOptions.some((option) =>
+      option.property_set === current.property_set && option.property_name === current.property_name
+    );
+    if (!exists) propertyOptions.push({
+      property_set: current.property_set ?? '',
+      property_name: current.property_name,
+    });
+  });
+
+  const propertyValue = (propertySet: string | null, propertyName: string | null): string =>
+    propertyName ? `${propertySet ?? ''}\u0000${propertyName}` : '';
+
+  const updateSelectedProperty = (
+    fieldIndex: number,
+    propertySetKey: 'code_property_set' | 'description_property_set' | 'unit_property_set',
+    propertyNameKey: 'code_property_name' | 'description_property_name' | 'unit_property_name',
+    value: string,
+  ) => {
+    if (!value) {
+      updateField(fieldIndex, { [propertySetKey]: null, [propertyNameKey]: propertyNameKey === 'code_property_name' ? '' : null });
+      return;
+    }
+    const separator = value.indexOf('\u0000');
+    const propertySet = separator >= 0 ? value.slice(0, separator) : '';
+    const propertyName = separator >= 0 ? value.slice(separator + 1) : value;
+    updateField(fieldIndex, {
+      [propertySetKey]: propertySet || null,
+      [propertyNameKey]: propertyName,
+    });
+  };
+
+  const propertyOptionsFor = (propertySet: string | null, propertyName: string | null) => (
+    <>
+      <option value="">Seleccionar propiedad del IFC...</option>
+      {propertyOptions.map((option) => (
+        <option
+          key={`${option.property_set}\u0000${option.property_name}`}
+          value={`${option.property_set}\u0000${option.property_name}`}
+        >
+          {option.property_set ? `${option.property_set} · ` : ''}{option.property_name}
+        </option>
+      ))}
+      {propertyName && !propertyOptions.some((option) =>
+        option.property_set === propertySet && option.property_name === propertyName
+      ) && (
+        <option value={propertyValue(propertySet, propertyName)}>
+          {propertySet ? `${propertySet} · ` : ''}{propertyName} (actual)
+        </option>
+      )}
+    </>
+  );
+
   return createPortal(
     <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-[10400] p-6">
       <div className="bg-white rounded-lg w-[640px] max-h-[90vh] shadow-2xl border border-gray-200 overflow-hidden flex flex-col">
@@ -254,72 +323,42 @@ const ClassificationConfigModal: React.FC<ClassificationConfigModalProps> = ({
                   <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
                     Propiedad de código <span className="text-red-500">*</span>
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={field.code_property_set || ''}
-                      onChange={(e) => updateField(0, { code_property_set: e.target.value || null })}
-                      disabled={readOnly}
-                      placeholder="Grupo (opcional)"
-                      className="w-1/3 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                    <input
-                      type="text"
-                      value={field.code_property_name}
-                      onChange={(e) => updateField(0, { code_property_name: e.target.value })}
-                      disabled={readOnly}
-                      placeholder="Nombre de la propiedad"
-                      className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                  </div>
+                  <select
+                    value={propertyValue(field.code_property_set, field.code_property_name)}
+                    onChange={(e) => updateSelectedProperty(0, 'code_property_set', 'code_property_name', e.target.value)}
+                    disabled={readOnly}
+                    className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3] disabled:bg-gray-50"
+                  >
+                    {propertyOptionsFor(field.code_property_set, field.code_property_name)}
+                  </select>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
                     Propiedad de descripción
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={field.description_property_set || ''}
-                      onChange={(e) => updateField(0, { description_property_set: e.target.value || null })}
-                      disabled={readOnly}
-                      placeholder="Grupo (opcional)"
-                      className="w-1/3 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                    <input
-                      type="text"
-                      value={field.description_property_name || ''}
-                      onChange={(e) => updateField(0, { description_property_name: e.target.value || null })}
-                      disabled={readOnly}
-                      placeholder="Nombre de la propiedad"
-                      className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                  </div>
+                  <select
+                    value={propertyValue(field.description_property_set, field.description_property_name)}
+                    onChange={(e) => updateSelectedProperty(0, 'description_property_set', 'description_property_name', e.target.value)}
+                    disabled={readOnly}
+                    className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3] disabled:bg-gray-50"
+                  >
+                    {propertyOptionsFor(field.description_property_set, field.description_property_name)}
+                  </select>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
                     Propiedad de unidad
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={field.unit_property_set || ''}
-                      onChange={(e) => updateField(0, { unit_property_set: e.target.value || null })}
-                      disabled={readOnly}
-                      placeholder="Grupo (opcional)"
-                      className="w-1/3 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                    <input
-                      type="text"
-                      value={field.unit_property_name || ''}
-                      onChange={(e) => updateField(0, { unit_property_name: e.target.value || null })}
-                      disabled={readOnly}
-                      placeholder="Nombre de la propiedad"
-                      className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                    />
-                  </div>
+                  <select
+                    value={propertyValue(field.unit_property_set, field.unit_property_name)}
+                    onChange={(e) => updateSelectedProperty(0, 'unit_property_set', 'unit_property_name', e.target.value)}
+                    disabled={readOnly}
+                    className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3] disabled:bg-gray-50"
+                  >
+                    {propertyOptionsFor(field.unit_property_set, field.unit_property_name)}
+                  </select>
                 </div>
               </div>
             )}

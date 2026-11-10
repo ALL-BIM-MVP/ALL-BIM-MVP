@@ -8,7 +8,7 @@ export interface CoverImage {
   url: string;
 }
 
-export type ModuleCode = 'metrados' | 'almacen';
+export type ModuleCode = 'metrados' | 'almacen' | 'produccion' | 'costos' | 'planos' | 'estandar';
 
 
 export interface ProjectSpecialtySummary {
@@ -89,7 +89,7 @@ export interface NewProjectData {
   contractor?: string | null;
 }
 
-export type TabType = 'inicio' | 'archivos' | 'colaboradores' | 'visor3d' | 'modulos' | 'almacen';
+export type TabType = 'inicio' | 'archivos' | 'colaboradores' | 'visor3d' | 'modulos' | 'almacen' | 'produccion' | 'costos' | 'planos' | 'estandar';
 
 // Conteos de contenido de Almacén de un proyecto (para vaciarlo antes de eliminarlo).
 export interface AlmacenSummary {

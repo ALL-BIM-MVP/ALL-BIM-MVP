@@ -138,7 +138,7 @@ const request = async (endpoint: string, options: RequestInit = {}, timeoutOverr
 };
 
 export const api = {
-  get: (endpoint: string) => request(endpoint, { method: 'GET' }),
+  get: (endpoint: string, timeoutMs?: number) => request(endpoint, { method: 'GET' }, timeoutMs),
   // timeoutMs: para llamadas lentas a propósito (ej. la lectura de un documento con IA, hasta 2-3 min).
   post: (endpoint: string, data: any, timeoutMs?: number) => request(endpoint, { method: 'POST', body: JSON.stringify(data) }, timeoutMs),
   put: (endpoint: string, data: any) => request(endpoint, { method: 'PUT', body: JSON.stringify(data) }),

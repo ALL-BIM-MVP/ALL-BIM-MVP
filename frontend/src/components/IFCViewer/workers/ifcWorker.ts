@@ -6,6 +6,11 @@ import { getIfcTypeName } from '../utils/ifcTypeNames';
 let api: WebIFC.IfcAPI | null = null;
 let modelID = -1;
 const entityCache = new Map<number, any>();
+// Los IFC georreferenciados pueden tener coordenadas muy grandes. Se conserva
+// la distancia relativa entre modelos, pero se resta un único origen común
+// antes de pasar los vértices a Float32/WebGL para evitar artefactos de precisión.
+let sharedRenderOrigin: THREE.Vector3 | null = null;
+let useSharedRenderOrigin = false;
 
 const DETAIL_TYPE_KEYWORDS = ['REINFORC', 'REBAR', 'TENDON', 'FASTENER', 'DISCRETEACCESSORY', 'ANCHOR', 'MECHANICALFASTENER'];
 const DETAIL_COUNT_THRESHOLD = 40;
@@ -41,18 +46,43 @@ function decodeFlatMeshIntoColorGroups(flatMesh: any, target: Map<string, ColorG
       const vertCount = vertexData.length / 6;
       const positions = new Float32Array(vertCount * 3);
       const normals = new Float32Array(vertCount * 3);
-      for (let v = 0, p = 0; v < vertexData.length; v += 6, p += 3) {
-        positions[p] = vertexData[v]; positions[p + 1] = vertexData[v + 1]; positions[p + 2] = vertexData[v + 2];
-        normals[p] = vertexData[v + 3]; normals[p + 1] = vertexData[v + 4]; normals[p + 2] = vertexData[v + 5];
-      }
-
       const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-      geometry.setIndex(new THREE.BufferAttribute(indexData, 1));
-
       const matrix = new THREE.Matrix4().fromArray(placed.flatTransformation);
-      geometry.applyMatrix4(matrix);
+      if (useSharedRenderOrigin) {
+        // Aplicamos la transformación y restamos el origen antes de convertir
+        // a Float32. Hacerlo después ya pierde precisión en coordenadas grandes.
+        const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrix);
+        const vertex = new THREE.Vector3();
+        const normal = new THREE.Vector3();
+        for (let v = 0, p = 0; v < vertexData.length; v += 6, p += 3) {
+          vertex.set(vertexData[v], vertexData[v + 1], vertexData[v + 2]).applyMatrix4(matrix);
+          if (!sharedRenderOrigin) sharedRenderOrigin = vertex.clone();
+          positions[p] = vertex.x - sharedRenderOrigin.x;
+          positions[p + 1] = vertex.y - sharedRenderOrigin.y;
+          positions[p + 2] = vertex.z - sharedRenderOrigin.z;
+
+          normal.set(vertexData[v + 3], vertexData[v + 4], vertexData[v + 5])
+            .applyMatrix3(normalMatrix)
+            .normalize();
+          normals[p] = normal.x;
+          normals[p + 1] = normal.y;
+          normals[p + 2] = normal.z;
+        }
+      } else {
+        for (let v = 0, p = 0; v < vertexData.length; v += 6, p += 3) {
+          positions[p] = vertexData[v]; positions[p + 1] = vertexData[v + 1]; positions[p + 2] = vertexData[v + 2];
+          normals[p] = vertexData[v + 3]; normals[p + 1] = vertexData[v + 4]; normals[p + 2] = vertexData[v + 5];
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+        geometry.setIndex(new THREE.BufferAttribute(indexData, 1));
+        geometry.applyMatrix4(matrix);
+      }
+      if (useSharedRenderOrigin) {
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+        geometry.setIndex(new THREE.BufferAttribute(indexData, 1));
+      }
       geometry.setAttribute('expressId', new THREE.BufferAttribute(new Float32Array(vertCount).fill(expressId), 1));
 
       const c = placed.color;
@@ -216,14 +246,16 @@ function collectTransfers(payload: any): Transferable[] {
   return [payload.position.buffer, payload.normal.buffer, payload.index.buffer, payload.expressId.buffer];
 }
 
-async function handleOpenModel(buffer: ArrayBuffer, reqId: string) {
+async function handleOpenModel(buffer: ArrayBuffer, reqId: string, coordinateToOrigin = true) {
   entityCache.clear();
+  if (coordinateToOrigin) sharedRenderOrigin = null;
+  useSharedRenderOrigin = !coordinateToOrigin;
 
   api = new WebIFC.IfcAPI();
   api.SetWasmPath('/wasm/', true);
   await api.Init(undefined, true);
 
-  modelID = api.OpenModel(new Uint8Array(buffer), { COORDINATE_TO_ORIGIN: true, CIRCLE_SEGMENTS: 6 });
+               modelID = api.OpenModel(new Uint8Array(buffer), { COORDINATE_TO_ORIGIN: coordinateToOrigin, CIRCLE_SEGMENTS: 6 });
   post({ type: 'progress', reqId, percent: 45, label: 'Generando geometría (estructura principal)...' });
 
   const { shellIds, detailIds, typeGroups, expressIdToType } = classifyElements();
@@ -267,6 +299,14 @@ async function handleOpenModel(buffer: ArrayBuffer, reqId: string) {
     }
   }
   post({ type: 'detailDone', reqId });
+}
+
+async function handleOpenModels(buffers: ArrayBuffer[], reqId: string, coordinateToOrigin = true) {
+  sharedRenderOrigin = null;
+  useSharedRenderOrigin = !coordinateToOrigin;
+  for (const buffer of buffers) {
+    await handleOpenModel(buffer, reqId, coordinateToOrigin);
+  }
 }
 
 async function handleIndexAllParameters(reqId: string) {
@@ -345,19 +385,79 @@ async function handleGetEntityDetails(expressId: number, reqId: string) {
     let propertySets: any[] = [];
     try {
       const psetLines = (await api!.properties?.getPropertySets?.(modelID, expressId, true)) ?? [];
-      propertySets = psetLines.map((pset: any) => ({
-        name: pset.Name?.value ?? 'PropertySet',
-        properties: (pset.HasProperties || []).map((propRef: any) => {
+      const typePsetLines: any[] = [];
+      const typeAttributeProperties: { name: string; value: any }[] = [];
+      const typeAttributeNames = new Set<string>();
+      const refId = (ref: any): number | null => {
+        const value = typeof ref === 'number' ? ref : ref?.value ?? ref;
+        return typeof value === 'number' ? value : null;
+      };
+
+      // Los parámetros de tipo no están en IsDefinedBy del elemento. Se
+      // encuentran en IfcRelDefinesByType -> RelatingType -> HasPropertySets.
+      for (const relationRef of line.IsTypedBy || []) {
+        try {
+          const relationId = refId(relationRef);
+          const relationLine = relationId ? api!.GetLine(modelID, relationId, true) : relationRef;
+          const typeId = refId(relationLine?.RelatingType);
+          const typeLine = typeId ? api!.GetLine(modelID, typeId, true) : relationLine?.RelatingType;
+          const typeGuid = typeLine?.GlobalId?.value ?? typeLine?.GlobalId;
+          if (typeGuid && !typeAttributeNames.has('Tipo IfcGUID')) {
+            typeAttributeProperties.push({ name: 'Tipo IfcGUID', value: typeGuid });
+            typeAttributeNames.add('Tipo IfcGUID');
+          }
+          for (const [name, rawValue] of Object.entries(typeLine ?? {})) {
+            if (['GlobalId', 'OwnerHistory', 'HasPropertySets', 'ObjectTypeOf', 'type'].includes(name) || typeAttributeNames.has(name)) continue;
+            const value = (rawValue && typeof rawValue === 'object' && 'value' in rawValue)
+              ? (rawValue as any).value
+              : rawValue;
+            if (value === null || value === undefined || typeof value === 'object') continue;
+            typeAttributeProperties.push({ name, value });
+            typeAttributeNames.add(name);
+          }
+          for (const psetRef of typeLine?.HasPropertySets || []) {
+            const psetId = refId(psetRef);
+            if (psetId) typePsetLines.push(api!.GetLine(modelID, psetId, true));
+          }
+        } catch { /* algunos IFC no exponen el tipo completo */ }
+      }
+
+      const toPropertySetView = (pset: any, scope: 'instance' | 'type') => {
+        const properties = (pset.HasProperties || []).map((propRef: any) => {
           try {
             let propLine: any = propRef;
             if (propRef?.Name === undefined && propRef?.NominalValue === undefined) {
-              const propId = typeof propRef === 'number' ? propRef : propRef?.value;
-              if (typeof propId === 'number') propLine = api!.GetLine(modelID, propId);
+              const propId = refId(propRef);
+              if (propId) propLine = api!.GetLine(modelID, propId);
             }
             return { name: propLine.Name?.value ?? 'Propiedad', value: propLine.NominalValue?.value ?? propLine.NominalValue ?? '' };
           } catch { return { name: 'Propiedad', value: '(no disponible)' }; }
-        }),
-      }));
+        });
+        const quantities = (pset.Quantities || []).map((quantityRef: any) => {
+          try {
+            let quantityLine: any = quantityRef;
+            if (quantityRef?.Name === undefined) {
+              const quantityId = refId(quantityRef);
+              if (quantityId) quantityLine = api!.GetLine(modelID, quantityId, true);
+            }
+            const valueField = ['LengthValue', 'AreaValue', 'VolumeValue', 'CountValue', 'WeightValue', 'TimeValue', 'NumberValue']
+              .find((field) => quantityLine?.[field] !== undefined && quantityLine?.[field] !== null);
+            const rawValue = valueField ? quantityLine[valueField] : quantityLine?.Value;
+            return { name: quantityLine.Name?.value ?? 'Cantidad', value: rawValue?.value ?? rawValue ?? '' };
+          } catch { return { name: 'Cantidad', value: '(no disponible)' }; }
+        });
+        return {
+          name: pset.Name?.value ?? 'PropertySet',
+          scope,
+          properties: [...properties, ...quantities],
+        };
+      };
+
+      propertySets = [
+        ...psetLines.map((pset: any) => toPropertySetView(pset, 'instance')),
+        ...(typeAttributeProperties.length > 0 ? [{ name: 'Datos de Tipo', scope: 'type', properties: typeAttributeProperties }] : []),
+        ...typePsetLines.map((pset: any) => toPropertySetView(pset, 'type')),
+      ];
     } catch { /* vacío */ }
 
     let ownerHistory: any = null;
@@ -388,7 +488,38 @@ async function handleGetEntityDetails(expressId: number, reqId: string) {
             owningApplication = appLine.ApplicationFullName?.value ?? '';
           }
         } catch { /* vacío */ }
-        ownerHistory = { creationDate, owningUser, owningApplication };
+        const lastModifiedTimestamp = ohLine.LastModifiedDate?.value;
+        const lastModifiedDate = lastModifiedTimestamp ? new Date(lastModifiedTimestamp * 1000).toLocaleDateString() : '';
+        let lastModifyingUser = '';
+        try {
+          const userRef = ohLine.LastModifyingUser?.value ?? ohLine.LastModifyingUser;
+          if (typeof userRef === 'number') {
+            const userLine = api!.GetLine(modelID, userRef, true);
+            const personRef = userLine.ThePerson?.value ?? userLine.ThePerson;
+            if (typeof personRef === 'number') {
+              const personLine = api!.GetLine(modelID, personRef, true);
+              lastModifyingUser = [personLine.GivenName?.value, personLine.FamilyName?.value].filter(Boolean).join(' ');
+            }
+          }
+        } catch { /* vacío */ }
+        let lastModifyingApplication = '';
+        try {
+          const appRef = ohLine.LastModifyingApplication?.value ?? ohLine.LastModifyingApplication;
+          if (typeof appRef === 'number') {
+            const appLine = api!.GetLine(modelID, appRef, true);
+            lastModifyingApplication = appLine.ApplicationFullName?.value ?? '';
+          }
+        } catch { /* vacío */ }
+        ownerHistory = {
+          creationDate,
+          owningUser,
+          owningApplication,
+          changeAction: ohLine.ChangeAction?.value ?? '',
+          lastModifiedDate,
+          lastModifyingUser,
+          lastModifyingApplication,
+          state: ohLine.State?.value ?? '',
+        };
       }
     } catch { /* vacío */ }
 
@@ -439,7 +570,8 @@ function handleCheckLineExists(expressId: number, reqId: string) {
 self.onmessage = async (e: MessageEvent) => {
   const { cmd, reqId } = e.data;
   try {
-    if (cmd === 'openModel') await handleOpenModel(e.data.buffer, reqId);
+                 if (cmd === 'openModel') await handleOpenModel(e.data.buffer, reqId);
+                 else if (cmd === 'openModels') await handleOpenModels(e.data.buffers, reqId, e.data.coordinateToOrigin);
     else if (cmd === 'getEntityDetails') await handleGetEntityDetails(e.data.expressId, reqId);
     else if (cmd === 'indexAllParams') await handleIndexAllParameters(reqId);
     else if (cmd === 'buildGuidMap') handleBuildGuidMap(reqId);
