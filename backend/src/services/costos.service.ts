@@ -653,7 +653,7 @@ export const reopenCostsConsolidationService = async (
     params: CostsConsolidationParam,
     { reason }: ReopenCostsConsolidationBody,
 ) => {
-    await requirePermission(params.projectId, user.user_id, "process");
+    await requirePermission(params.projectId, user.user_id, "configure");
     const client = await pool.connect();
     try {
         await client.query("BEGIN");

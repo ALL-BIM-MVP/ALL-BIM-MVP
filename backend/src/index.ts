@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from "express";
 import { pinoHttp } from "pino-http";
-import { logger } from './utils/logger.js';
+import { logger, serializeRequestForLog, serializeResponseForLog } from './utils/logger.js';
 import corsConfig from './utils/cors.js'
 import routerAuth from './routes/auth.routes.js';
 import routerRoles from './routes/roles.routes.js';
@@ -27,14 +27,10 @@ import { ensureBootstrapAdminService } from './services/users.service.js';
 import { PUBLIC_UPLOADS_DIR } from './middlewares/upload.midleware.js';
 const app = express();
 
-// Detrás de un túnel/proxy (Cloudflare Tunnel corriendo en la misma
-// máquina) Express ve todas las requests como si vinieran de
-// localhost — sin esto, loginRateLimiter (rate-limit.middleware.ts)
-// contaría TODOS los intentos de TODOS los usuarios como si fueran
-// una sola IP, bloqueando a todo el mundo junto. "1" = confiar en UN
-// solo hop de proxy (cloudflared, el único entre internet y acá) para
-// leer X-Forwarded-For — ni cero (rompe el rate limit) ni "true" a
-// ciegas (confiaría en cualquier cantidad de hops, spoofeable).
+// Detrás del Nginx del host, Express recibe las conexiones desde
+// localhost. Confiar en un solo proxy permite que el rate limiter use
+// la IP original reenviada por Nginx sin confiar en una cadena
+// arbitraria de proxies.
 app.set('trust proxy', 1);
 
 // Loguea cada request (método, ruta, status, duración) en JSON
@@ -44,7 +40,10 @@ app.set('trust proxy', 1);
 // el tiempo total real de la request. auto-loguea excepciones no
 // atrapadas también (nivel 'error'), aunque errorHandler más abajo
 // sigue siendo el que arma la respuesta HTTP.
-app.use(pinoHttp({ logger }));
+app.use(pinoHttp({
+    logger,
+    serializers: { req: serializeRequestForLog, res: serializeResponseForLog },
+}));
 
 app.use(corsConfig);
 const standardJsonParser = express.json();

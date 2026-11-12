@@ -1,4 +1,5 @@
 import pino from "pino";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 // mejoras-backend-post-auditoria.md, punto 3 — logging estructurado.
 // Antes de esto, todo el logging era console.log/console.error suelto:
@@ -20,6 +21,15 @@ import pino from "pino";
 // en local para no perderse nada mientras se desarrolla, 'info' en la
 // máquina del cliente para no generar ruido de más.
 const isProduction = process.env.NODE_ENV === "production";
+
+export const serializeRequestForLog = ({ method, url }: Pick<IncomingMessage, "method" | "url">) => ({
+    method,
+    url: url?.split("?", 1)[0] ?? "",
+});
+
+export const serializeResponseForLog = ({ statusCode }: Pick<ServerResponse, "statusCode">) => ({
+    statusCode,
+});
 
 export const logger = pino({
     level: process.env.LOG_LEVEL || (isProduction ? "info" : "debug"),
