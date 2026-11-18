@@ -1,4 +1,5 @@
 // .. pages/DashboardProjects.tsx
+import { appAlert } from '../context/AppDialogProvider';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -231,7 +232,7 @@ const DashboardProjectsInner: React.FC = () => {
       setIsEditingInfo(false);
     } catch (err) {
       console.error('Error al guardar cambios del proyecto:', err);
-      alert('No se pudieron guardar los cambios. Intenta de nuevo.');
+      appAlert('No se pudieron guardar los cambios. Intenta de nuevo.');
     } finally {
       setSavingInfo(false);
     }
@@ -556,7 +557,7 @@ const DashboardProjectsInner: React.FC = () => {
                 <button
                   onClick={() => {
                     if (selectedModulos.length === 0) {
-                      alert('Por favor, selecciona un módulo');
+                      appAlert('Por favor, selecciona un módulo');
                       return;
                     }
                     const elegido = MODULOS.find(m => m.id === selectedModulos[0]);
@@ -593,7 +594,7 @@ const DashboardProjectsInner: React.FC = () => {
 
                     const esMetrados = elegido?.label?.toLowerCase().includes('metrados');
                     if (!esMetrados) {
-                      alert('Este módulo todavía no tiene funciones disponibles.');
+                      appAlert('Este módulo todavía no tiene funciones disponibles.');
                       return;
                     }
 

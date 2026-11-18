@@ -970,6 +970,29 @@ def _valor_no_negativo(valor):
     return v if v >= 0 else None
 
 
+def _iterar_propiedades_single_value(el, property_prefix=None):
+    """Itera las propiedades escalares que se guardan en la base."""
+    for rel in getattr(el, "IsDefinedBy", []):
+        if not rel.is_a("IfcRelDefinesByProperties"):
+            continue
+        prop_def = rel.RelatingPropertyDefinition
+        if not prop_def or not prop_def.is_a("IfcPropertySet"):
+            continue
+        for prop in getattr(prop_def, "HasProperties", []):
+            if not (prop.is_a("IfcPropertySingleValue") and prop.NominalValue is not None):
+                continue
+            nombre = getattr(prop, "Name", "").upper().strip()
+            if property_prefix and not nombre.startswith(property_prefix.upper()):
+                continue
+            valor = prop.NominalValue.wrappedValue if hasattr(prop.NominalValue, "wrappedValue") else prop.NominalValue
+            yield nombre, valor
+
+
+def extraer_propiedades_single_value(el, property_prefix=None):
+    """Devuelve las propiedades escalares del elemento, filtradas por prefijo."""
+    return dict(_iterar_propiedades_single_value(el, property_prefix))
+
+
 def extraer_metrados_revit_completo(el, property_prefix=None):
     """Devuelve DOS dicts separados, no uno solo — metrados.py necesita
     distinguir la fuente para decidir prioridad (ver calcular_metrados_final):
@@ -1038,45 +1061,33 @@ def extraer_metrados_revit_completo(el, property_prefix=None):
     CLAVES_PESO = ["WEIGHT", "PESO", "MASS"]
     CLAVES_CONTEO = ["COUNT", "CANTIDAD", "NUMBER"]
 
-    for rel in getattr(el, "IsDefinedBy", []):
-        if not rel.is_a("IfcRelDefinesByProperties"):
-            continue
-        prop_def = rel.RelatingPropertyDefinition
-        if not prop_def or not prop_def.is_a("IfcPropertySet"):
-            continue
-        for prop in getattr(prop_def, "HasProperties", []):
-            if not (prop.is_a("IfcPropertySingleValue") and prop.NominalValue is not None):
-                continue
-            nombre = getattr(prop, "Name", "").upper().strip()
-            if property_prefix and not nombre.startswith(property_prefix.upper()):
-                continue  # modo manual: no es una propiedad que el usuario escribió, se descarta del todo
-            valor = prop.NominalValue.wrappedValue if hasattr(prop.NominalValue, 'wrappedValue') else prop.NominalValue
-            propiedades[nombre] = valor
+    for nombre, valor in _iterar_propiedades_single_value(el, property_prefix):
+        propiedades[nombre] = valor
 
-            if _nombre_descalificado(nombre):
-                continue  # posición/referencia/fase/etc — nunca una dimensión, sea cual sea CLAVES_*
+        if _nombre_descalificado(nombre):
+            continue  # posición/referencia/fase/etc — nunca una dimensión, sea cual sea CLAVES_*
 
-            if metrados_texto["area"] is None and any(k in nombre for k in CLAVES_AREA):
-                v = _valor_no_negativo(valor)
-                if v is not None:
-                    metrados_texto["area"] = v
-            if metrados_texto["vol"] is None and any(k in nombre for k in CLAVES_VOLUMEN):
-                v = _valor_no_negativo(valor)
-                if v is not None:
-                    metrados_texto["vol"] = v
-            if metrados_texto["lon"] is None and any(k in nombre for k in CLAVES_LONGITUD):
-                v = _valor_no_negativo(valor)
-                if v is not None:
-                    metrados_texto["lon"] = v
-            if metrados_texto["weight"] is None and any(k in nombre for k in CLAVES_PESO):
-                v = _valor_no_negativo(valor)
-                if v is not None:
-                    metrados_texto["weight"] = v
-            if metrados_texto["count"] is None and any(k in nombre for k in CLAVES_CONTEO):
-                try:
-                    metrados_texto["count"] = float(valor)  # count SÍ puede ser 0
-                except (ValueError, TypeError):
-                    pass
+        if metrados_texto["area"] is None and any(k in nombre for k in CLAVES_AREA):
+            v = _valor_no_negativo(valor)
+            if v is not None:
+                metrados_texto["area"] = v
+        if metrados_texto["vol"] is None and any(k in nombre for k in CLAVES_VOLUMEN):
+            v = _valor_no_negativo(valor)
+            if v is not None:
+                metrados_texto["vol"] = v
+        if metrados_texto["lon"] is None and any(k in nombre for k in CLAVES_LONGITUD):
+            v = _valor_no_negativo(valor)
+            if v is not None:
+                metrados_texto["lon"] = v
+        if metrados_texto["weight"] is None and any(k in nombre for k in CLAVES_PESO):
+            v = _valor_no_negativo(valor)
+            if v is not None:
+                metrados_texto["weight"] = v
+        if metrados_texto["count"] is None and any(k in nombre for k in CLAVES_CONTEO):
+            try:
+                metrados_texto["count"] = float(valor)  # count SÍ puede ser 0
+            except (ValueError, TypeError):
+                pass
 
     return {"metrados_tipados": metrados_tipados, "metrados_texto": metrados_texto, "propiedades": propiedades}
 

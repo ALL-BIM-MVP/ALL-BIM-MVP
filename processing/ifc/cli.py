@@ -28,7 +28,7 @@ import json
 import sys
 from pathlib import Path
 
-from .pipeline import procesar_ifc, probar_ifc
+from .pipeline import extraer_propiedades_ifc, procesar_ifc, probar_ifc
 
 # Resuelto relativo a ESTE archivo (no al cwd desde donde se invoque)
 # para que el default sea siempre el mismo lugar dentro del repo, sin
@@ -63,6 +63,15 @@ def main():
             "de minutos'. No necesita --norma."
         ),
     )
+    modos = parser.add_mutually_exclusive_group()
+    modos.add_argument(
+        "--properties-only", action="store_true",
+        help="Extrae y normaliza propiedades IFC sin clasificar ni calcular geometría o metrados.",
+    )
+    modos.add_argument(
+        "--metrados-only", action="store_true",
+        help="Calcula clasificación y metrados sin incluir/actualizar las propiedades en el resultado.",
+    )
     parser.add_argument(
         "--out",
         help=(
@@ -84,7 +93,9 @@ def main():
 
     if args.dry_run and not args.classification_config:
         parser.error("--dry-run necesita --classification-config (no hay nada que probar sin una config).")
-    if not args.dry_run and not args.norma:
+    if args.dry_run and (args.properties_only or args.metrados_only):
+        parser.error("--dry-run no se puede combinar con --properties-only ni --metrados-only.")
+    if not args.dry_run and not args.properties_only and not args.norma:
         parser.error("--norma es obligatorio salvo con --dry-run.")
 
     classification_config = None
@@ -94,8 +105,15 @@ def main():
 
     if args.dry_run:
         resultado = probar_ifc(args.ifc_path, classification_config)
+    elif args.properties_only:
+        resultado = extraer_propiedades_ifc(args.ifc_path, classification_config)
     else:
-        resultado = procesar_ifc(args.ifc_path, args.norma, classification_config)
+        resultado = procesar_ifc(
+            args.ifc_path,
+            args.norma,
+            classification_config,
+            incluir_propiedades=not args.metrados_only,
+        )
 
     # Sin --out (uso manual, pensado para que un humano lo abra) ->
     # indentado por defecto. Con --out explícito (el runner de Node

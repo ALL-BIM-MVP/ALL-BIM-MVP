@@ -370,8 +370,10 @@ CREATE TABLE ifc_files (
     -- como CHECK entre tablas en Postgres).
     is_current BOOLEAN NOT NULL DEFAULT TRUE,
     schema_version VARCHAR(10),
+    -- properties_ready indica que el catálogo del archivo está guardado,
+    -- pero todavía no se calcularon partidas ni metrados.
     status VARCHAR(20) NOT NULL DEFAULT 'processing'
-        CHECK (status IN ('processing','done','error')),
+        CHECK (status IN ('processing','properties_ready','done','error')),
     processed_at TIMESTAMPTZ,
     error_message TEXT,
 

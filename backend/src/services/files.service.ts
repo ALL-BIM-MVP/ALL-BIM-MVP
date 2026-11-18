@@ -178,7 +178,7 @@ export const getProjectFilesService = async (
                 $3::BOOLEAN IS NULL                                             -- no se pidió filtro de procesado
                 OR ($3 = true  AND i.status = 'done')
                 OR ($3 = false AND f.file_type = 'ifc'                          -- processed=false siempre implica ifc
-                    AND (i.ifc_file_id IS NULL OR i.status = 'error'))
+                    AND (i.ifc_file_id IS NULL OR i.status IN ('properties_ready', 'error')))
             )
             AND (
                 $4::BOOLEAN IS NULL OR $4 = false                               -- no se pidió only_current

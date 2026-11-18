@@ -1,3 +1,4 @@
+import { appAlert } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 import { traceabilityService } from '../../../../services/almacen/traceability.service';
@@ -65,7 +66,7 @@ const Trazabilidad: React.FC<TrazabilidadProps> = ({ projectId }) => {
     traceabilityService
       .getTraceability(projectId, documentType, documentId, direction)
       .then(setResult)
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo cargar la trazabilidad.'))
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo cargar la trazabilidad.'))
       .finally(() => setLoading(false));
   };
 

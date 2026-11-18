@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Pencil, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import DocumentAlerts from '../../components/DocumentAlerts';
@@ -178,7 +179,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
         estimated_unit_price: l.price.trim() ? parseFloat(l.price) : null,
       }));
     if (!formNumber.trim() || !formRequester.trim() || items.length === 0) {
-      window.alert('Completá número, solicitante y al menos un material o equipo con producto y cantidad.');
+      appAlert('Completá número, solicitante y al menos un material o equipo con producto y cantidad.');
       return;
     }
     setSaving(true);
@@ -196,7 +197,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
       resetCreateForm();
       loadRequisitions(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear el requerimiento.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear el requerimiento.');
     } finally {
       setSaving(false);
     }
@@ -209,7 +210,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
         setDetail(d);
         setView('detail');
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir el requerimiento.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir el requerimiento.'));
   };
 
   const backToList = () => {
@@ -223,12 +224,12 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
 
   const removeRequisition = async () => {
     if (!detail) return;
-    if (!window.confirm(`¿Eliminar el requerimiento ${detail.number}?`)) return;
+    if (!await appConfirm(`¿Eliminar el requerimiento ${detail.number}?`)) return;
     try {
       await purchaseRequisitionService.deleteRequisition(projectId, detail.purchase_requisition_id);
       backToList();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar el requerimiento.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar el requerimiento.');
     }
   };
 
@@ -240,7 +241,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
       const updated = await purchaseRequisitionService.setFile(projectId, detail.purchase_requisition_id, uploaded.file_id);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
     } finally {
       setUploadingFile(false);
     }
@@ -252,7 +253,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
       const updated = await purchaseRequisitionService.setFile(projectId, detail.purchase_requisition_id, null);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
     }
   };
 
@@ -277,7 +278,7 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
       setDetail(updated);
       setAddingLine(false);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
     } finally {
       setSavingLine(false);
     }
@@ -299,12 +300,12 @@ const Requerimientos: React.FC<RequerimientosProps> = ({ projectId }) => {
 
   const removeLine = async (itemId: string) => {
     if (!detail) return;
-    if (!window.confirm('¿Quitar este material o equipo?')) return;
+    if (!await appConfirm('¿Quitar este material o equipo?')) return;
     try {
       const updated = await purchaseRequisitionService.removeItem(projectId, detail.purchase_requisition_id, itemId);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
     }
   };
 

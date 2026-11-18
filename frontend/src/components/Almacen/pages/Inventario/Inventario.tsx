@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { categoryService } from '../../../../services/almacen/category.service';
@@ -88,12 +89,12 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
   });
 
   const removeProduct = async (p: Product) => {
-    if (!window.confirm(`¿Dar de baja "${p.name}"? Solo se puede si no tiene stock ni movimientos.`)) return;
+    if (!await appConfirm(`¿Dar de baja "${p.name}"? Solo se puede si no tiene stock ni movimientos.`)) return;
     try {
       await productService.deleteProduct(projectId, p.product_id);
       loadProducts(filterCategoryId === '' ? undefined : filterCategoryId);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo dar de baja el producto.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo dar de baja el producto.');
     }
   };
 
@@ -110,7 +111,7 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
         setView('detail');
         loadHistory(id);
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir el producto.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir el producto.'));
     productService.listModel3DAssets(projectId).then(setModelAssets).catch(() => setModelAssets([]));
   };
 
@@ -140,7 +141,7 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
       });
       setDetailProduct((prev) => (prev ? { ...prev, ...updated } : updated));
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo guardar el producto.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo guardar el producto.');
     } finally {
       setSavingEdit(false);
     }
@@ -157,7 +158,7 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
       setDetailProduct((prev) => (prev ? { ...prev, ...updated } : updated));
       setModelAssets((prev) => [asset, ...prev]);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo asignar el modelo 3D.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo asignar el modelo 3D.');
     } finally {
       setAssigningModel(false);
     }
@@ -171,7 +172,7 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
       setDetailProduct((prev) => (prev ? { ...prev, ...updated } : updated));
       setPickedAssetId('');
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo asignar el modelo 3D.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo asignar el modelo 3D.');
     } finally {
       setAssigningModel(false);
     }
@@ -184,7 +185,7 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
       const updated = await productService.assignProductModel3D(projectId, detailProduct.product_id, null);
       setDetailProduct((prev) => (prev ? { ...prev, ...updated } : updated));
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el modelo 3D.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el modelo 3D.');
     } finally {
       setAssigningModel(false);
     }
@@ -192,12 +193,12 @@ const Inventario: React.FC<InventarioProps> = ({ projectId }) => {
 
   const removeCurrentProduct = async () => {
     if (!detailProduct) return;
-    if (!window.confirm(`¿Eliminar "${detailProduct.name}"?`)) return;
+    if (!await appConfirm(`¿Eliminar "${detailProduct.name}"?`)) return;
     try {
       await productService.deleteProduct(projectId, detailProduct.product_id);
       backToList();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar el producto.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar el producto.');
     }
   };
 

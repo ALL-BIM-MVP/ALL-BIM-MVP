@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { supplierService } from '../../../../services/almacen/supplier.service';
@@ -58,19 +59,19 @@ const Proveedores: React.FC<ProveedoresProps> = ({ projectId }) => {
       setFormName('');
       load(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear el proveedor.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear el proveedor.');
     } finally {
       setSaving(false);
     }
   };
 
   const removeSupplier = async (supplier: Supplier) => {
-    if (!window.confirm(`¿Eliminar "${supplier.name}"?`)) return;
+    if (!await appConfirm(`¿Eliminar "${supplier.name}"?`)) return;
     try {
       await supplierService.deleteSupplier(projectId, supplier.supplier_id);
       load(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar el proveedor.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar el proveedor.');
     }
   };
 

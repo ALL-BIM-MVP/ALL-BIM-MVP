@@ -22,6 +22,7 @@
 // dispara onChange(sets) — el padre (PartidasTree) usa esto para
 // actualizar la tabla ya, sin esperar a "Guardar".
 
+import { appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { X, ChevronUp, ChevronDown, Eye, EyeOff, Trash2, Plus } from 'lucide-react';
 import {
@@ -222,7 +223,7 @@ const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   async function handleDelete() {
     if (!isOwn || !source) return;
-    if (!window.confirm(`¿Borrar la plantilla "${source.name}"? No se puede deshacer.`)) return;
+    if (!await appConfirm(`¿Borrar la plantilla "${source.name}"? No se puede deshacer.`)) return;
     setSaving(true);
     try {
       await deleteTemplate(source.template_id);

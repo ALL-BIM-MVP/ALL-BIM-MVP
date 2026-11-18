@@ -1,3 +1,4 @@
+import { appAlert } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import NuevoValeSalida from './NuevoValeSalida';
@@ -55,7 +56,7 @@ const ValesSalida: React.FC<ValesSalidaProps> = ({ projectId }) => {
         setDetail(r);
         setView('detail');
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir el vale de salida.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir el vale de salida.'));
   };
 
   // El backend no resuelve el nombre del producto en el detalle (solo
@@ -90,11 +91,11 @@ const ValesSalida: React.FC<ValesSalidaProps> = ({ projectId }) => {
 
   const confirmAdjustment = async () => {
     if (!detail) return;
-    if (!adjustReason.trim()) { window.alert('El motivo es obligatorio.'); return; }
+    if (!adjustReason.trim()) { appAlert('El motivo es obligatorio.'); return; }
     const items = adjustLines
       .filter((l) => l.goodsIssueItemId && l.binId && l.delta.trim() && parseFloat(l.delta) !== 0)
       .map((l) => ({ goods_issue_item_id: Number(l.goodsIssueItemId), bin_id: Number(l.binId), quantity_delta: parseFloat(l.delta) }));
-    if (items.length === 0) { window.alert('Agregá al menos una línea de ajuste válida (casilla y cantidad distinta de 0).'); return; }
+    if (items.length === 0) { appAlert('Agregá al menos una línea de ajuste válida (casilla y cantidad distinta de 0).'); return; }
     setSavingAdjustment(true);
     try {
       await inventoryAdjustmentService.createGoodsIssueAdjustment(projectId, detail.goods_issue_id, {
@@ -105,7 +106,7 @@ const ValesSalida: React.FC<ValesSalidaProps> = ({ projectId }) => {
       setShowAdjustModal(false);
       openDetail(detail.goods_issue_id);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo registrar el ajuste.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo registrar el ajuste.');
     } finally {
       setSavingAdjustment(false);
     }
@@ -113,7 +114,7 @@ const ValesSalida: React.FC<ValesSalidaProps> = ({ projectId }) => {
 
   const confirmVoid = async () => {
     if (!detail) return;
-    if (!voidReason.trim()) { window.alert('El motivo es obligatorio.'); return; }
+    if (!voidReason.trim()) { appAlert('El motivo es obligatorio.'); return; }
     setVoiding(true);
     try {
       await inventoryAdjustmentService.voidGoodsIssue(projectId, detail.goods_issue_id, {
@@ -123,7 +124,7 @@ const ValesSalida: React.FC<ValesSalidaProps> = ({ projectId }) => {
       setShowVoidModal(false);
       openDetail(detail.goods_issue_id);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo anular el vale.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo anular el vale.');
     } finally {
       setVoiding(false);
     }

@@ -4,6 +4,7 @@ import {
   CheckCircle2, Clock, XCircle, RefreshCw, AlertTriangle, Send,
   Mail, ShieldCheck, Eye, Wrench, User, UserCog,
 } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { createInvitation, getInvitations, InvitationHistoryItem } from '../services/auth.service';
 import { INVITATION_ROLES } from '../utils/roles';
 import PageHeader from '../components/PageHeader';
@@ -92,6 +93,11 @@ const Invitations: React.FC = () => {
   const [email, setEmail] = useState('');
   const [role_id, setRolId] = useState(2);
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState<
+    | { type: 'success'; email: string }
+    | { type: 'error'; message: string }
+    | null
+  >(null);
 
   const [invitations, setInvitations] = useState<InvitationHistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -122,14 +128,18 @@ const Invitations: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    const invitedEmail = email.trim();
     try {
-      const result = await createInvitation({ email, role_id });
-      alert(` ${result.message}`);
+      await createInvitation({ email: invitedEmail, role_id });
       setEmail('');
       setRolId(2);
+      setNotice({ type: 'success', email: invitedEmail });
       loadInvitations();
-    } catch (error: any) {
-      alert(error.message || 'Error al enviar invitación');
+    } catch (error) {
+      setNotice({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Error al crear la invitación.',
+      });
     } finally {
       setLoading(false);
     }
@@ -319,6 +329,56 @@ const Invitations: React.FC = () => {
           )}
         </div>
       </main>
+
+      {notice && createPortal(
+        <div className="fixed inset-0 z-[10500] flex items-center justify-center bg-slate-950/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invitation-notice-title"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl"
+          >
+            <div className="p-6">
+              <div className={`mb-4 flex h-12 w-12 items-center justify-center rounded-xl ${
+                notice.type === 'success' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'
+              }`}>
+                {notice.type === 'success' ? <CheckCircle2 size={24} /> : <AlertTriangle size={24} />}
+              </div>
+              <h2 id="invitation-notice-title" className="text-lg font-bold text-gray-800">
+                {notice.type === 'success' ? 'Invitación registrada' : 'No se pudo confirmar la solicitud'}
+              </h2>
+              {notice.type === 'success' ? (
+                <div className="mt-2 space-y-2 text-sm leading-relaxed text-gray-600">
+                  <p>
+                    Se registró una invitación para <span className="font-semibold text-gray-800">{notice.email}</span>.
+                  </p>
+                  <p>
+                    El sistema intentó enviar el correo, pero no puede confirmar que haya llegado a la bandeja.
+                    Puede comprobar el estado en el historial y pedirle al destinatario que revise el correo no deseado.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-2 space-y-2 text-sm leading-relaxed text-gray-600">
+                  <p>{notice.message}</p>
+                  <p>
+                    Antes de intentarlo otra vez, revise el historial: si el error ocurrió durante el envío, la invitación pudo quedar registrada.
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end border-t border-gray-100 bg-gray-50/70 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="rounded-xl bg-[#0056b3] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#004494]"
+              >
+                Entendido
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body
+      )}
 
       <style>{`
         @keyframes rowIn {

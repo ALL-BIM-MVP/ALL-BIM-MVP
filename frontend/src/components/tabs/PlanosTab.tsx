@@ -1,3 +1,4 @@
+import { appConfirm } from '../../context/AppDialogProvider';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Clock3, Cloud, Download, ExternalLink,
@@ -530,7 +531,7 @@ const PlanosTab: React.FC<{ projectId: number }> = ({ projectId }) => {
   const handleDeleteFolder = async () => {
     if (folderFilter === 'todas') return;
     const folder = folders.find((item) => item.id === folderFilter);
-    if (!folder || !window.confirm(`¿Eliminar la carpeta "${folder.name}"?`)) return;
+    if (!folder || !await appConfirm(`¿Eliminar la carpeta "${folder.name}"?`)) return;
     setFolderMessage('');
     try {
       await projectService.deletePlanosFolder(projectId, folder.id);

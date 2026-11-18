@@ -1,4 +1,5 @@
 // src/components/tabs/PartidasTree.tsx
+import { appAlert, appConfirm } from '../../../context/AppDialogProvider';
 import React, { useEffect, useState, useCallback } from 'react';
 
 import { ChevronRight, ChevronDown, ChevronLeft, Loader2, AlertTriangle, Folder, FolderOpen, Ruler, SlidersHorizontal, Save, Trash2, Info, Focus } from 'lucide-react';
@@ -91,7 +92,7 @@ const PartidaDetailScreen: React.FC<{
       setActiveTemplateLocal(updated);
       setPreviewSets(null);
     } catch (err: any) {
-      alert(err.message || 'No se pudo guardar la plantilla.');
+      appAlert(err.message || 'No se pudo guardar la plantilla.');
     } finally {
       setQuickSaving(false);
     }
@@ -100,7 +101,7 @@ const PartidaDetailScreen: React.FC<{
 
   const handleQuickDelete = useCallback(async () => {
     if (!isOwn || !activeTemplate) return;
-    if (!window.confirm(`¿Borrar la plantilla "${activeTemplate.name}"? No se puede deshacer.`)) return;
+    if (!await appConfirm(`¿Borrar la plantilla "${activeTemplate.name}"? No se puede deshacer.`)) return;
     setQuickSaving(true);
     try {
       await deleteTemplate(activeTemplate.template_id);
@@ -109,7 +110,7 @@ const PartidaDetailScreen: React.FC<{
       const fallback = list.find((t) => t.is_default) ?? list[0];
       if (fallback) await selectTemplate(fallback.template_id);
     } catch (err: any) {
-      alert(err.message || 'No se pudo borrar la plantilla.');
+      appAlert(err.message || 'No se pudo borrar la plantilla.');
     } finally {
       setQuickSaving(false);
     }
@@ -563,7 +564,7 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
 
         onSelectAllInViewer(expressIds, globalIds);
       } catch (err: any) {
-        alert(err.message || 'No se pudieron cargar los elementos de esta partida.');
+        appAlert(err.message || 'No se pudieron cargar los elementos de esta partida.');
       } finally {
         setIsolatingPartidaId(null);
       }

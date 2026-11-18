@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Pencil, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { invoiceService } from '../../../../services/almacen/invoice.service';
@@ -159,7 +160,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
       })));
       setOrderDetail(full);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar la orden.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar la orden.');
     }
   };
 
@@ -266,7 +267,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
 
   const createInvoice = async () => {
     if (!selectedSupplier || !formSeries.trim() || !formNumber.trim()) {
-      window.alert('Completá el proveedor, la serie y el número de la factura.');
+      appAlert('Completá el proveedor, la serie y el número de la factura.');
       return;
     }
     const items = lines
@@ -279,7 +280,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
         line_total: parseFloat(l.lineTotal),
       }));
     if (items.length === 0) {
-      window.alert('Marcá al menos un material o equipo con cantidad y total.');
+      appAlert('Marcá al menos un material o equipo con cantidad y total.');
       return;
     }
 
@@ -303,7 +304,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
       resetCreateForm();
       loadInvoices(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear la factura.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear la factura.');
     } finally {
       setSaving(false);
     }
@@ -316,7 +317,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
         setDetail(d);
         setView('detail');
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir la factura.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir la factura.'));
   };
 
   const backToList = () => {
@@ -330,12 +331,12 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
 
   const removeInvoice = async () => {
     if (!detail) return;
-    if (!window.confirm(`¿Eliminar la factura ${detail.series}-${detail.number}?`)) return;
+    if (!await appConfirm(`¿Eliminar la factura ${detail.series}-${detail.number}?`)) return;
     try {
       await invoiceService.deleteInvoice(projectId, detail.invoice_id);
       backToList();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar la factura.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar la factura.');
     }
   };
 
@@ -347,7 +348,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
       const updated = await invoiceService.setFile(projectId, detail.invoice_id, uploaded.file_id);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
     } finally {
       setUploadingFile(false);
     }
@@ -359,7 +360,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
       const updated = await invoiceService.setFile(projectId, detail.invoice_id, null);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
     }
   };
 
@@ -388,7 +389,7 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
       setDetail(updated);
       setAddingLine(false);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
     } finally {
       setSavingLine(false);
     }
@@ -410,12 +411,12 @@ const Facturas: React.FC<FacturasProps> = ({ projectId }) => {
 
   const removeLine = async (itemId: string) => {
     if (!detail) return;
-    if (!window.confirm('¿Quitar este material o equipo?')) return;
+    if (!await appConfirm('¿Quitar este material o equipo?')) return;
     try {
       const updated = await invoiceService.removeItem(projectId, detail.invoice_id, itemId);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
     }
   };
 

@@ -1,3 +1,4 @@
+import { appAlert } from '../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Field } from './FormField';
 import { categoryService } from '../../../services/almacen/category.service';
@@ -59,7 +60,7 @@ const CreateProductModal: React.FC<CreateProductModalProps> = ({ projectId, pref
         const withModel = await productService.assignProductModel3D(projectId, created.product_id, asset.model_3d_asset_id);
         onCreated(withModel);
       } catch {
-        window.alert('El producto se creó, pero no se pudo subir el modelo 3D. Se puede asignar después desde Inventario.');
+        appAlert('El producto se creó, pero no se pudo subir el modelo 3D. Se puede asignar después desde Inventario.');
         onCreated(created);
       }
     } catch (err) {

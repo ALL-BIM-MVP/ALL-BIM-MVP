@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Building2, ChevronRight, Move, Pencil, Plus, RotateCw, Search, Trash2, Warehouse, X } from 'lucide-react';
@@ -208,7 +209,7 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
       setSelectedBin((prev) => (prev ? applyUpdate(prev) : prev));
       setRackDetail((prev) => (prev ? { ...prev, bins: prev.bins?.map((b) => (b.bin_id === selectedBin.bin_id ? applyUpdate(b) : b)) } : prev));
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo guardar el ajuste.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo guardar el ajuste.');
     } finally {
       setPoseSaving(false);
     }
@@ -274,7 +275,7 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
     try {
       await warehouseService.updateWarehouse(projectId, numericId, buildWarehouseInput(info, transform));
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo actualizar el almacén.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo actualizar el almacén.');
     }
   };
 
@@ -304,7 +305,7 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
         return next;
       });
       setSelectedId((prev) => (prev === tempId ? null : prev));
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear el almacén.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear el almacén.');
     }
   };
 
@@ -419,7 +420,7 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
       setDraftFootprint(null);
       setView('interior');
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo abrir el almacén.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo abrir el almacén.');
     }
   };
 
@@ -505,18 +506,18 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
         return next;
       });
       setSelectedBayId((prev) => (prev === draft.id ? null : prev));
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear el estante.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear el estante.');
     }
   };
 
   const removeSelectedBay = async () => {
     if (!selectedBayId || !interiorWarehouse || !projectId) return;
-    if (!window.confirm('¿Quitar este estante?')) return;
+    if (!await appConfirm('¿Quitar este estante?')) return;
     const rackId = Number(selectedBayId);
     try {
       if (Number.isFinite(rackId)) await rackService.deleteRack(projectId, interiorWarehouse.warehouse_id, rackId);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar el estante.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar el estante.');
       return;
     }
     interiorSceneRef.current?.removeBay(selectedBayId);
@@ -540,7 +541,7 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
     try {
       await rackService.renameRack(projectId, interiorWarehouse.warehouse_id, rackId, racksRef.current[id]?.name || 'Estante');
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo renombrar el estante.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo renombrar el estante.');
     }
   };
 
@@ -607,14 +608,14 @@ const CiudadModal: React.FC<CiudadModalProps> = ({ projectId, onClose, pickMode 
 
   const removeSelected = async () => {
     if (!selectedId) return;
-    if (!window.confirm('¿Quitar este almacén?')) return;
+    if (!await appConfirm('¿Quitar este almacén?')) return;
     const numericId = Number(selectedId);
     try {
       if (projectId && Number.isFinite(numericId)) {
         await warehouseService.deleteWarehouse(projectId, numericId);
       }
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar el almacén.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar el almacén.');
       return;
     }
     sceneRef.current?.removeHouse(selectedId);

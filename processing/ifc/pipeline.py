@@ -15,10 +15,15 @@ from .classify import (
     clasificar_elementos, clasificar_elementos_manual, reasignar_sin_clasificacion,
     probar_clasificacion_manual,
 )
-from .normalize import normalizar
+from .normalize import normalizar, normalizar_propiedades
 
 
-def procesar_ifc(ifc_path: str, norma_path: str, classification_config: dict | None = None) -> dict:
+def procesar_ifc(
+    ifc_path: str,
+    norma_path: str,
+    classification_config: dict | None = None,
+    incluir_propiedades: bool = True,
+) -> dict:
     """classification_config=None (default): modo 'norma', sin prefijo —
     comportamiento de siempre. Si viene un dict (Fase 4), tiene DOS
     llaves INDEPENDIENTES entre sí (ver
@@ -57,7 +62,18 @@ def procesar_ifc(ifc_path: str, norma_path: str, classification_config: dict | N
         )
         elementos.extend(reasignados)
 
-    return normalizar(elementos, norma_index, model.schema)
+    return normalizar(elementos, norma_index, model.schema, incluir_propiedades=incluir_propiedades)
+
+
+def extraer_propiedades_ifc(ifc_path: str, classification_config: dict | None = None) -> dict:
+    """Extrae propiedades escalares y elementos base sin ejecutar metrados."""
+    model = ifcopenshell.open(ifc_path)
+    config = classification_config or {}
+    return normalizar_propiedades(
+        model,
+        model.schema,
+        property_prefix=config.get("property_prefix") or None,
+    )
 
 
 def probar_ifc(ifc_path: str, config: dict) -> dict:

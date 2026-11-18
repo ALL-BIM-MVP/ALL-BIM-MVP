@@ -1,6 +1,7 @@
 import type { IfcClassificationSnapshot } from "./ifc-classification.models.js";
 
-export type IfcProcessingStatus = "processing" | "done" | "error";
+export type IfcProcessingStatus = "processing" | "properties_ready" | "done" | "error";
+export type IfcProcessingMode = "all" | "properties" | "metrados";
 
 export interface IfcFileStatusRow {
     ifc_file_id: number;

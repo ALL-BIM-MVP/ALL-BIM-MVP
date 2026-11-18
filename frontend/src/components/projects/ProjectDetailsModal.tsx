@@ -1,3 +1,4 @@
+import { appConfirm } from '../../context/AppDialogProvider';
 import React, { useRef, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { AlmacenSummary, Project } from '../../types/project.types';
@@ -105,7 +106,7 @@ const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
 
   // Camino simple: sin datos de Almacén, un solo confirm de siempre.
   const confirmAndDeleteProject = async () => {
-    const confirmed = window.confirm(
+    const confirmed = await appConfirm(
       `¿Seguro que querés eliminar "${project.name}"? Esta acción no se puede deshacer: se borran también sus archivos, colaboradores e invitaciones.`
     );
     if (!confirmed) return;

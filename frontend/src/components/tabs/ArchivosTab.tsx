@@ -1,3 +1,4 @@
+import { appAlert } from '../../context/AppDialogProvider';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -227,7 +228,7 @@ const ArchivosTab: React.FC<ArchivosTabProps> = ({ projectId, currentUserId, isP
       await projectService.deleteProjectFile(projectId, file.file_id);
       setFiles((prev) => prev.filter((f) => f.file_id !== file.file_id));
     } catch (err: any) {
-      alert(err.message || 'No se pudo eliminar el archivo.');
+      appAlert(err.message || 'No se pudo eliminar el archivo.');
     } finally {
       setDeletingId(null);
     }
@@ -251,7 +252,7 @@ const ArchivosTab: React.FC<ArchivosTabProps> = ({ projectId, currentUserId, isP
       await projectService.uploadFile(projectId, file, moduleCode);
       await loadFiles();
     } catch (err: any) {
-      alert(err.message || 'No se pudo subir el archivo.');
+      appAlert(err.message || 'No se pudo subir el archivo.');
     } finally {
       setUploading(false);
     }
@@ -262,7 +263,7 @@ const ArchivosTab: React.FC<ArchivosTabProps> = ({ projectId, currentUserId, isP
     try {
       await projectService.downloadFile(file.file_id, file.name);
     } catch (err: any) {
-      alert(err.message || 'No se pudo descargar el archivo.');
+      appAlert(err.message || 'No se pudo descargar el archivo.');
     } finally {
       setDownloadingId(null);
     }

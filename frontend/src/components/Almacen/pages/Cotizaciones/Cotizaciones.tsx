@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Pencil, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { quotationService } from '../../../../services/almacen/quotation.service';
@@ -122,7 +123,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       setLineDrafts(drafts);
       setRequisitionDetail(full);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
     }
   };
 
@@ -217,7 +218,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
 
   const createQuotation = async () => {
     if (!selectedSupplier || !selectedRequisition || !requisitionDetail || !formNumber.trim()) {
-      window.alert('Elegí proveedor, requerimiento y un número antes de guardar.');
+      appAlert('Elegí proveedor, requerimiento y un número antes de guardar.');
       return;
     }
     const items = Object.entries(lineDrafts)
@@ -233,7 +234,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
         };
       });
     if (items.length === 0) {
-      window.alert('Marcá al menos un material o equipo con cantidad y total.');
+      appAlert('Marcá al menos un material o equipo con cantidad y total.');
       return;
     }
     setSaving(true);
@@ -255,7 +256,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       resetCreateForm();
       loadQuotations(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear la cotización.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear la cotización.');
     } finally {
       setSaving(false);
     }
@@ -268,7 +269,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
         setDetail(d);
         setView('detail');
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir la cotización.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir la cotización.'));
   };
 
   const backToList = () => {
@@ -282,12 +283,12 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
 
   const removeQuotation = async () => {
     if (!detail) return;
-    if (!window.confirm(`¿Eliminar la cotización ${detail.number}?`)) return;
+    if (!await appConfirm(`¿Eliminar la cotización ${detail.number}?`)) return;
     try {
       await quotationService.deleteQuotation(projectId, detail.quotation_id);
       backToList();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar la cotización.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar la cotización.');
     }
   };
 
@@ -299,7 +300,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       const updated = await quotationService.setFile(projectId, detail.quotation_id, uploaded.file_id);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
     } finally {
       setUploadingFile(false);
     }
@@ -311,7 +312,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       const updated = await quotationService.setFile(projectId, detail.quotation_id, null);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
     }
   };
 
@@ -326,7 +327,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       setNewLineTotal('');
       setAddingLine(true);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
     }
   };
 
@@ -349,7 +350,7 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
       setDetail(updated);
       setAddingLine(false);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
     } finally {
       setSavingLine(false);
     }
@@ -371,12 +372,12 @@ const Cotizaciones: React.FC<CotizacionesProps> = ({ projectId }) => {
 
   const removeLine = async (itemId: string) => {
     if (!detail) return;
-    if (!window.confirm('¿Quitar este material o equipo?')) return;
+    if (!await appConfirm('¿Quitar este material o equipo?')) return;
     try {
       const updated = await quotationService.removeItem(projectId, detail.quotation_id, itemId);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
     }
   };
 

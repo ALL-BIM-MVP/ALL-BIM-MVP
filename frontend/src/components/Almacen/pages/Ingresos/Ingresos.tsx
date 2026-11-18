@@ -1,3 +1,4 @@
+import { appAlert } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Plus, Check, TriangleAlert, Minus, Trash2 } from 'lucide-react';
 import NuevoIngreso from './NuevoIngreso';
@@ -81,7 +82,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
           purchaseOrderService.getOrders(projectId, { supplierId: r.supplier.supplier_id }).then(setLinkingOrders).catch(() => setLinkingOrders([]));
         }
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir el ingreso.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir el ingreso.'));
   };
 
   const backToList = () => {
@@ -98,7 +99,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
       const updated = await goodsReceiptService.setFile(projectId, detail.goods_receipt_id, uploaded.file_id);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
     } finally {
       setUploadingFile(false);
     }
@@ -110,7 +111,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
       const updated = await goodsReceiptService.setFile(projectId, detail.goods_receipt_id, null);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
     }
   };
 
@@ -122,7 +123,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
     try {
       const order = await purchaseOrderService.getOrderById(projectId, linkOrderId);
       if (!detail.items || order.items.length !== detail.items.length) {
-        window.alert('La orden elegida no tiene la misma cantidad de líneas que este ingreso — hay que indicar la línea de orden de cada línea a mano (todavía no soportado acá).');
+        appAlert('La orden elegida no tiene la misma cantidad de líneas que este ingreso — hay que indicar la línea de orden de cada línea a mano (todavía no soportado acá).');
         return;
       }
       const updated = await goodsReceiptService.linkPurchaseOrder(projectId, detail.goods_receipt_id, {
@@ -132,7 +133,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
       setDetail(updated);
       setLinkOrderId('');
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo vincular la orden.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo vincular la orden.');
     }
   };
 
@@ -163,11 +164,11 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
 
   const confirmAdjustment = async () => {
     if (!detail) return;
-    if (!adjustReason.trim()) { window.alert('El motivo es obligatorio.'); return; }
+    if (!adjustReason.trim()) { appAlert('El motivo es obligatorio.'); return; }
     const items = adjustLines
       .filter((l) => l.goodsReceiptItemId && l.binId && l.delta.trim() && parseFloat(l.delta) !== 0)
       .map((l) => ({ goods_receipt_item_id: Number(l.goodsReceiptItemId), bin_id: Number(l.binId), quantity_delta: parseFloat(l.delta) }));
-    if (items.length === 0) { window.alert('Agregá al menos una línea de ajuste válida (casilla y cantidad distinta de 0).'); return; }
+    if (items.length === 0) { appAlert('Agregá al menos una línea de ajuste válida (casilla y cantidad distinta de 0).'); return; }
     setSavingAdjustment(true);
     try {
       await inventoryAdjustmentService.createGoodsReceiptAdjustment(projectId, detail.goods_receipt_id, {
@@ -178,7 +179,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
       setShowAdjustModal(false);
       openDetail(detail.goods_receipt_id);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo registrar el ajuste.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo registrar el ajuste.');
     } finally {
       setSavingAdjustment(false);
     }
@@ -186,7 +187,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
 
   const confirmVoid = async () => {
     if (!detail) return;
-    if (!voidReason.trim()) { window.alert('El motivo es obligatorio.'); return; }
+    if (!voidReason.trim()) { appAlert('El motivo es obligatorio.'); return; }
     setVoiding(true);
     try {
       await inventoryAdjustmentService.voidGoodsReceipt(projectId, detail.goods_receipt_id, {
@@ -196,7 +197,7 @@ const Ingresos: React.FC<IngresosProps> = ({ projectId }) => {
       setShowVoidModal(false);
       openDetail(detail.goods_receipt_id);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo anular el ingreso.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo anular el ingreso.');
     } finally {
       setVoiding(false);
     }

@@ -1,3 +1,4 @@
+import { appConfirm } from '../../context/AppDialogProvider';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, CheckCircle2, ChevronDown, Download, FileText, Loader2, RefreshCw,
@@ -103,7 +104,7 @@ const ProduccionTab: React.FC<ProduccionTabProps> = ({ projectId }) => {
 
   const loadIfcFile = useCallback(async (file: IfcFile) => {
     if (hasUnsavedChangesRef.current
-      && !window.confirm('Hay fechas modificadas sin guardar. ¿Quieres descartarlas y cambiar de IFC?')) {
+      && !await appConfirm('Hay fechas modificadas sin guardar. ¿Quieres descartarlas y cambiar de IFC?')) {
       return;
     }
     setLoadingModel(true);
@@ -316,7 +317,7 @@ const ProduccionTab: React.FC<ProduccionTabProps> = ({ projectId }) => {
   const synchronize = async () => {
     if (!selectedFile) return;
     if (hasUnsavedChanges
-      && !window.confirm('Sincronizar recargará las fechas del IFC y del historial, descartando cambios sin guardar. ¿Continuar?')) {
+      && !await appConfirm('Sincronizar recargará las fechas del IFC y del historial, descartando cambios sin guardar. ¿Continuar?')) {
       return;
     }
     await loadProductionRows(selectedFile);
@@ -378,9 +379,9 @@ const ProduccionTab: React.FC<ProduccionTabProps> = ({ projectId }) => {
     }
   };
 
-  const clearIfc = () => {
+  const clearIfc = async () => {
     if (hasUnsavedChanges
-      && !window.confirm('Hay fechas modificadas sin guardar. ¿Quieres limpiar el modelo y descartar esos cambios?')) {
+      && !await appConfirm('Hay fechas modificadas sin guardar. ¿Quieres limpiar el modelo y descartar esos cambios?')) {
       return;
     }
     setSelectedFile(null);

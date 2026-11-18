@@ -1,4 +1,5 @@
 // frontend/src/pages/Register.tsx
+import { appAlert } from '../context/AppDialogProvider';
 import React, { useEffect, useState, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
@@ -25,7 +26,7 @@ export default function Register() {
     
     if (!token) {
       console.log('[Register] No hay token en la URL');
-      alert('No se encontró invitación válida');
+      appAlert('No se encontró invitación válida');
       navigate('/login', { replace: true });
       hasValidated.current = true;
       setValidating(false);
@@ -45,13 +46,13 @@ export default function Register() {
             role_name: data.role_name || ''
           });
         } else {
-          alert('Invitación inválida o expirada');
+          appAlert('Invitación inválida o expirada');
           navigate('/login', { replace: true });
         }
         setValidating(false);
       })
       .catch((error) => {
-        alert('Invitación inválida o expirada');
+        appAlert('Invitación inválida o expirada');
         navigate('/login', { replace: true });
         setValidating(false);
       });

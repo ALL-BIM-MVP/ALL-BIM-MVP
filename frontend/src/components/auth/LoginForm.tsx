@@ -1,4 +1,5 @@
 // frontend/src/components/LoginForm.tsx
+import { appAlert } from '../../context/AppDialogProvider';
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +27,7 @@ export default function LoginForm() {
       await login(formData.email, formData.password);
       navigate('/dashboard/projects');
     } catch (error: any) {
-      alert(error.message ?? 'Correo o contraseña incorrectos');
+      appAlert(error.message ?? 'Correo o contraseña incorrectos');
     } finally {
       setLoading(false);
     }

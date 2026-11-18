@@ -1,5 +1,5 @@
 import React, { forwardRef, useImperativeHandle, useState, useEffect, useCallback, useRef } from 'react';
-import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2, ClipboardList } from 'lucide-react';
+import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2, ClipboardList, Search } from 'lucide-react';
 import { useIfcModel } from './hooks/useIfcModel';
 import { crossLabelPos } from './hooks/useCrossTool';
 import { ViewPreset } from './types';

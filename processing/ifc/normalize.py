@@ -8,7 +8,7 @@
 import re
 
 from .config import CLAVE_SIN_ESPECIALIDAD, CLAVE_FUERA_DE_NORMA
-from .extraction import normalizar_codigo
+from .extraction import extraer_element_id, extraer_propiedades_single_value, normalizar_codigo
 
 
 def _registrar_partida(partidas, code, parent_code, description, unit):
@@ -90,7 +90,7 @@ def _es_codigo_norma(code):
     return bool(re.fullmatch(r"OE(?:\.\d+)+", str(code or "").strip(), re.IGNORECASE))
 
 
-def normalizar(elementos, norma_index, schema_version):
+def normalizar(elementos, norma_index, schema_version, incluir_propiedades=True):
     """elementos: salida de classify.clasificar_elementos() (+ los
     reasignados de reasignar_sin_clasificacion, si corresponde), ya
     concatenados en una sola lista."""
@@ -118,11 +118,12 @@ def normalizar(elementos, norma_index, schema_version):
                 "level_name": elem["storey"],
                 "space_name": elem["space"],
             })
-            for prop_name, prop_value in elem["propiedades"].items():
-                val_str = str(prop_value)
-                property_definitions.add(("", prop_name))
-                property_values.add(("", prop_name, val_str))
-                element_property_map.setdefault(express_id, set()).add(("", prop_name, val_str))
+            if incluir_propiedades:
+                for prop_name, prop_value in elem["propiedades"].items():
+                    val_str = str(prop_value)
+                    property_definitions.add(("", prop_name))
+                    property_values.add(("", prop_name, val_str))
+                    element_property_map.setdefault(express_id, set()).add(("", prop_name, val_str))
 
         if elem["tipo"] == "partida":
             tup_base = (
@@ -218,4 +219,56 @@ def normalizar(elementos, norma_index, schema_version):
         "properties": {"definitions": definitions, "values": values, "relations": relations},
         "partidas": _ordenar_partidas(partidas),
         "metrado_elements": metrado_elements,
+    }
+
+
+def normalizar_propiedades(model, schema_version, property_prefix=None):
+    """Arma el resultado liviano de propiedades sin clasificar ni calcular geometría."""
+    elements = []
+    definitions = set()
+    values = set()
+    relations = []
+
+    for el in model.by_type("IfcProduct"):
+        if el.is_a("IfcOpeningElement") or el.is_a("IfcSpace"):
+            continue
+
+        express_id = el.id()
+        elements.append({
+            "express_id": express_id,
+            "global_id": getattr(el, "GlobalId", None),
+            "tag": extraer_element_id(el),
+            "ifc_type": el.is_a(),
+            "name": getattr(el, "Name", None),
+            "level_name": None,
+            "space_name": None,
+        })
+
+        for property_name, property_value in extraer_propiedades_single_value(el, property_prefix).items():
+            value = str(property_value)
+            definitions.add(("", property_name))
+            values.add(("", property_name, value))
+            relations.append({
+                "express_id": express_id,
+                "property_set": "",
+                "property_name": property_name,
+                "value": value,
+            })
+
+    return {
+        "schema_version": schema_version,
+        "elements": elements,
+        "properties": {
+            "definitions": [
+                {"property_set": prop_set, "property_name": name}
+                for prop_set, name in sorted(definitions)
+            ],
+            "values": [
+                {"property_set": prop_set, "property_name": name, "value": value}
+                for prop_set, name, value in sorted(values)
+            ],
+            "relations": relations,
+        },
+        "partidas": [],
+        "metrado_elements": [],
     }

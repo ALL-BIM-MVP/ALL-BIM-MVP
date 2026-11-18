@@ -38,6 +38,15 @@ Si el venv no existe en esa ruta exacta, el procesamiento falla (el
 `ifc_file_id` queda en `status: "error"` con el mensaje del sistema
 operativo — "no such file or directory" o similar).
 
+El endpoint conserva el modo combinado anterior por defecto. También
+acepta `processing_mode: "properties"` para persistir solo las
+propiedades IFC y `processing_mode: "metrados"` para recalcular
+clasificación/geometría sin reemplazar las propiedades guardadas.
+El segundo modo sigue leyendo el IFC de origen; no calcula solo desde
+la base de datos. El modo de propiedades termina con estado
+`properties_ready`, desde el cual el cliente puede seleccionar los
+campos de clasificación y lanzar el metrado.
+
 Si alguien quiere el venv en otro lado, se puede apuntar con una
 variable de entorno en `backend/.env`:
 
@@ -65,6 +74,19 @@ Si preferís elegir vos la ruta, `--out <archivo>` guarda exactamente
 ahí (relativo o absoluto) — así es como lo invoca el backend Node, con
 un path propio en el `/tmp` del sistema. `--out -` imprime el JSON a
 stdout en vez de guardarlo (para pipear a `jq`, por ejemplo).
+
+Para inspeccionar solamente propiedades, sin geometría ni metrados:
+
+```bash
+processing/.venv/bin/python -m processing.ifc.cli \
+  ruta/al/modelo.ifc \
+  --properties-only \
+  --classification-config ruta/a/config-clasificacion.json
+```
+
+Para recomputar exclusivamente clasificación y metrados, sin incluir
+las propiedades en el JSON de salida, se usa `--metrados-only` junto
+con `--norma` y, cuando corresponda, `--classification-config`.
 
 ## Estructura
 

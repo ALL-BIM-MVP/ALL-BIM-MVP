@@ -47,6 +47,7 @@ const formatVersionDate = (value: string | null | undefined): string => {
 
 const versionStatusLabel = (version: IfcDocumentVersion): string => {
   if (version.is_current) return 'Vigente';
+  if (version.status === 'properties_ready') return 'Propiedades procesadas';
   if (version.status === 'done') return 'Archivada';
   if (version.status === 'processing') return 'Procesando';
   return 'Error';

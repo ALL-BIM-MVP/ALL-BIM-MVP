@@ -1,5 +1,6 @@
 // src/components/tabs/ColaboradoresTab.tsx
 
+import { appConfirm } from '../../context/AppDialogProvider';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from 'react-dom';
 import {
@@ -411,7 +412,7 @@ const ColaboradoresTab: React.FC<ColaboradoresTabProps> = ({ onClose, projectId 
   };
 
   const handleCancelInvitation = async (invitationId: number) => {
-    if (!window.confirm('¿Estás seguro de cancelar esta invitación?')) return;
+    if (!await appConfirm('¿Estás seguro de cancelar esta invitación?')) return;
     setCancelingInvitationId(invitationId);
     try {
       await cancelInvitation(invitationId);
@@ -557,7 +558,7 @@ const ColaboradoresTab: React.FC<ColaboradoresTabProps> = ({ onClose, projectId 
   };
 
   const handleRemoveMember = async (member: ProjectMember) => {
-    if (!window.confirm(`¿Eliminar a ${fullName(member.user_name, member.user_last_name)} del proyecto?`)) return;
+    if (!await appConfirm(`¿Eliminar a ${fullName(member.user_name, member.user_last_name)} del proyecto?`)) return;
     setRemovingMemberId(member.user_id);
     try {
       await removeMember(member.user_id);

@@ -1,3 +1,4 @@
+import { appAlert } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, MapPin, X } from 'lucide-react';
 import CiudadModal from '../../components/CiudadModal';
@@ -69,19 +70,19 @@ const NuevoValeSalida: React.FC<NuevoValeSalidaProps> = ({ projectId, onCreated,
 
   const submit = async () => {
     const dni = recipientDni.replace(/[\s-]/g, '');
-    if (!/^\d{8}$/.test(dni)) { window.alert('El DNI debe tener exactamente 8 dígitos.'); return; }
-    if (!recipientName.trim()) { window.alert('Falta el nombre de quien retira.'); return; }
-    if (!sector.trim() || !nivel.trim() || !bloque.trim()) { window.alert('Completá sector, nivel y bloque del destino.'); return; }
+    if (!/^\d{8}$/.test(dni)) { appAlert('El DNI debe tener exactamente 8 dígitos.'); return; }
+    if (!recipientName.trim()) { appAlert('Falta el nombre de quien retira.'); return; }
+    if (!sector.trim() || !nivel.trim() || !bloque.trim()) { appAlert('Completá sector, nivel y bloque del destino.'); return; }
 
     const payloadItems = [];
     for (const item of items) {
-      if (!item.productId) { window.alert('Todos los ítems necesitan un producto.'); return; }
+      if (!item.productId) { appAlert('Todos los ítems necesitan un producto.'); return; }
       const total = parseFloat(item.cantidad);
-      if (!total || total <= 0) { window.alert('La cantidad del ítem tiene que ser mayor a 0.'); return; }
-      if (item.locations.length === 0) { window.alert('Cada ítem necesita al menos una ubicación.'); return; }
+      if (!total || total <= 0) { appAlert('La cantidad del ítem tiene que ser mayor a 0.'); return; }
+      if (item.locations.length === 0) { appAlert('Cada ítem necesita al menos una ubicación.'); return; }
       const sum = sumLocations(item);
       if (Math.abs(sum - total) > 1e-6) {
-        window.alert(`La suma de las cantidades por ubicación (${sum}) tiene que ser igual a la cantidad total del ítem (${total}).`);
+        appAlert(`La suma de las cantidades por ubicación (${sum}) tiene que ser igual a la cantidad total del ítem (${total}).`);
         return;
       }
       payloadItems.push({
@@ -105,7 +106,7 @@ const NuevoValeSalida: React.FC<NuevoValeSalidaProps> = ({ projectId, onCreated,
       onCreated(issue);
     } catch (err) {
       // INSUFFICIENT_STOCK entre otros errores del backend — mensaje ya legible, se muestra tal cual.
-      window.alert(err instanceof Error ? err.message : 'No se pudo registrar el vale de salida.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo registrar el vale de salida.');
     } finally {
       setSaving(false);
     }

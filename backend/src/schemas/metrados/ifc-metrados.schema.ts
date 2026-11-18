@@ -43,6 +43,7 @@ export const ProcessIfcMetradosBodySchema = z.object({
     replaces_ifc_document_id: z.coerce.number().optional(),
     specialty_id: z.coerce.number().optional(),
     document_name: z.string().trim().min(1).max(150).optional(),
+    processing_mode: z.enum(["all", "properties", "metrados"]).default("all"),
     classification_override: ClassificationOverrideFieldSchema,
 }).refine(
     (body) => !(body.replaces_ifc_document_id !== undefined && body.specialty_id !== undefined),

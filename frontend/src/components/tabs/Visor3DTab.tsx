@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../context/AppDialogProvider';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom'
 import {
@@ -15,6 +16,7 @@ import ClassificationConfigModal from './Metrados/ClassificationConfigModal';
 import {
   IfcFile,
   IfcStatus,
+  IfcProcessingMode,
   IfcSpecialty,
   IfcDocument,
   IfcDocumentVersion,
@@ -47,7 +49,136 @@ interface Visor3DTabProps {
   isActive?: boolean; 
 }
 
-type PanelStatus = 'unprocessed' | 'processing' | 'done' | 'error';
+type PanelStatus = 'unprocessed' | 'properties_ready' | 'processing' | 'done' | 'error';
+
+type IfcPropertyOption = { property_set: string; property_name: string };
+
+const IfcPropertySelect: React.FC<{
+  id: string;
+  label: string;
+  helpText: string;
+  placeholder: string;
+  value: string;
+  options: IfcPropertyOption[];
+  hasError?: boolean;
+  onChange: (value: string) => void;
+}> = ({ id, label, helpText, placeholder, value, options, hasError = false, onChange }) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+        setSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frameId = window.requestAnimationFrame(() => {
+      menuRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [open]);
+
+  const selectedOption = options.find((option) =>
+    `${option.property_set}\u0000${option.property_name}` === value
+  );
+  const filteredOptions = options.filter((option) =>
+    `${option.property_set} ${option.property_name}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  );
+  const optionLabel = (option: IfcPropertyOption) =>
+    option.property_set ? `${option.property_set} · ${option.property_name}` : option.property_name;
+
+  const selectOption = (nextValue: string) => {
+    onChange(nextValue);
+    setOpen(false);
+    setSearch('');
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="block"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          setOpen(false);
+          setSearch('');
+        }
+      }}
+    >
+      <span className={`block text-xs font-medium ${hasError ? 'text-red-700' : 'text-slate-700'}`}>{label}</span>
+      <span className={`block mt-0.5 text-[11px] ${hasError ? 'text-red-600' : 'text-slate-500'}`}>{helpText}</span>
+      <button
+        id={`${id}-trigger`}
+        type="button"
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={`${id}-options`}
+        onClick={() => setOpen((previous) => !previous)}
+        className={`w-full mt-1 flex items-center justify-between gap-2 px-3 py-1.5 border rounded text-sm text-left outline-none focus:ring-2 ${
+          hasError ? 'border-red-500 focus:ring-red-300' : 'border-gray-200 focus:ring-[#0056b3]'
+        }`}
+      >
+        <span className={selectedOption ? 'truncate text-slate-800' : 'truncate text-slate-500'}>
+          {selectedOption ? optionLabel(selectedOption) : placeholder}
+        </span>
+        <ChevronRight size={14} className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`} />
+      </button>
+      {hasError && <span className="block mt-0.5 text-[11px] text-red-600">Campo obligatorio.</span>}
+      {open && (
+        <div ref={menuRef} id={`${id}-options`} className="mt-1 scroll-mb-2 border border-gray-200 rounded bg-white shadow-sm">
+          {options.length > 5 && (
+            <input
+              autoFocus
+              aria-label={`Buscar ${label.toLocaleLowerCase()}`}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Buscar propiedad"
+              className="w-full px-3 py-1.5 border-b border-gray-100 text-xs outline-none"
+            />
+          )}
+          <div className="max-h-60 overflow-y-auto">
+            <button
+              type="button"
+              aria-pressed={!value}
+              onClick={() => selectOption('')}
+              className="w-full px-3 py-1.5 text-left text-xs text-slate-500 hover:bg-blue-50"
+            >
+              Sin selección
+            </button>
+            {filteredOptions.map((option) => {
+              const optionValue = `${option.property_set}\u0000${option.property_name}`;
+              return (
+                <button
+                  key={optionValue}
+                  type="button"
+                  aria-pressed={value === optionValue}
+                  onClick={() => selectOption(optionValue)}
+                  className={`w-full px-3 py-1.5 text-left text-xs hover:bg-blue-50 ${
+                    value === optionValue ? 'bg-blue-50 text-[#0056b3] font-medium' : 'text-slate-700'
+                  }`}
+                >
+                  {optionLabel(option)}
+                </button>
+              );
+            })}
+            {filteredOptions.length === 0 && (
+              <p className="px-3 py-2 text-xs text-slate-500">No hay coincidencias.</p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const InfoRow: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div>
@@ -101,6 +232,7 @@ function formatElapsed(totalSeconds: number): string {
 
 function ifcStatusToPanelStatus(status: IfcStatus): PanelStatus {
   if (status === 'done') return 'done';
+  if (status === 'properties_ready') return 'properties_ready';
   if (status === 'processing') return 'processing';
   if (status === 'error') return 'error';
   return 'unprocessed';
@@ -118,6 +250,13 @@ const IfcStatusBadge: React.FC<{ status: IfcFile['ifc_status'] }> = ({ status })
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
         <Loader2 size={11} className="animate-spin" /> Procesando
+      </span>
+    );
+  }
+  if (status === 'properties_ready') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+        <CheckCircle2 size={11} /> Propiedades listas
       </span>
     );
   }
@@ -206,6 +345,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
   const [currentFileId, setCurrentFileId] = useState<string | null>(null);
   const [panelStatus, setPanelStatus] = useState<PanelStatus>('unprocessed');
+  const [processingModeInProgress, setProcessingModeInProgress] = useState<IfcProcessingMode | null>(null);
   const [panelErrorMessage, setPanelErrorMessage] = useState<string | null>(null);
 
   // Cronómetro del cartel "Procesando archivo..." — el backend no manda
@@ -249,6 +389,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const [pendingLocalBuffer, setPendingLocalBuffer] = useState<ArrayBuffer | null>(null);
 
   const [showDocumentModal, setShowDocumentModal] = useState(false);
+  const [showPropertySaveConfirmation, setShowPropertySaveConfirmation] = useState(false);
   const [fileAwaitingContext, setFileAwaitingContext] = useState<File | null>(null);
   const [documentMode, setDocumentMode] = useState<'new' | 'version'>('new');
   // "Reprocesar" (force=true) reusa este mismo modal — pero solo el
@@ -258,6 +399,8 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   // configuración antes de reprocesar, respetando los candados del
   // proyecto (mode_locked/property_prefix_locked) igual que al subir.
   const [isReprocessFlow, setIsReprocessFlow] = useState(false);
+  const [modalProcessingMode, setModalProcessingMode] = useState<IfcProcessingMode>('all');
+  const [propertiesExtractedForModal, setPropertiesExtractedForModal] = useState(false);
   const [specialties, setSpecialties] = useState<IfcSpecialty[]>([]);
   const [specialtiesLoading, setSpecialtiesLoading] = useState(false);
   const [selectedSpecialtyId, setSelectedSpecialtyId] = useState<number | null>(null);
@@ -292,6 +435,8 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   });
   const [overridePrefixMode, setOverridePrefixMode] = useState<'project' | 'custom'>('project');
   const [overridePrefix, setOverridePrefix] = useState('');
+  const [propertyProcessingError, setPropertyProcessingError] = useState<string | null>(null);
+  const [validationScope, setValidationScope] = useState<'none' | 'document' | 'process'>('none');
 
   const classificationPropertyOptions = [...availableIfcProperties];
   const configuredClassificationFields = [
@@ -341,20 +486,6 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       [propertyNameKey]: separator >= 0 ? value.slice(separator + 1) : value,
     }));
   };
-
-  const classificationPropertyOptionsFor = () => (
-    <>
-      <option value="">Seleccionar propiedad del IFC...</option>
-      {classificationPropertyOptions.map((option) => (
-        <option
-          key={`${option.property_set}\u0000${option.property_name}`}
-          value={`${option.property_set}\u0000${option.property_name}`}
-        >
-          {option.property_set ? `${option.property_set} · ` : ''}{option.property_name}
-        </option>
-      ))}
-    </>
-  );
 
   // Consolidación punto 5 — "Probar" (dry-run) el override manual antes
   // de confirmar la subida. Corre contra fileAwaitingContext (el File
@@ -464,8 +595,12 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
   const closeDocumentModal = () => {
     setShowDocumentModal(false);
+    setShowPropertySaveConfirmation(false);
+    setValidationScope('none');
     setFileAwaitingContext(null);
     setIsReprocessFlow(false);
+    setModalProcessingMode('all');
+    setPropertiesExtractedForModal(false);
     setShowProjectManualDetail(false);
     setDocumentMode('new');
     setSelectedSpecialtyId(null);
@@ -483,6 +618,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     });
     setOverridePrefixMode('project');
     setOverridePrefix('');
+    setPropertyProcessingError(null);
     setProjectConfig(null);
     setDryRunResult(null);
     setDryRunError(null);
@@ -490,6 +626,23 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
   const isDocumentContextReady =
     documentMode === 'new' ? selectedSpecialtyId !== null : selectedDocumentId !== null;
+  const specialtyFieldHasError =
+    validationScope !== 'none' && !isReprocessFlow && documentMode === 'new' && selectedSpecialtyId === null;
+  const documentFieldHasError =
+    validationScope !== 'none' && !isReprocessFlow && documentMode === 'version' && selectedDocumentId === null;
+  const codeFieldHasError =
+    validationScope === 'process' && overrideMode === 'manual' && !overrideManualFields.code_property_name;
+
+  const focusModalField = (fieldId: string) => {
+    const field = document.getElementById(fieldId);
+    if (!(field instanceof HTMLElement)) return;
+    field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    field.focus({ preventScroll: true });
+  };
+
+  const focusDocumentContext = () => {
+    focusModalField(documentMode === 'new' ? 'ifc-specialty-select' : 'ifc-document-search');
+  };
 
   const [showLoadedModal, setShowLoadedModal] = useState(false);
   const [loadedTab, setLoadedTab] = useState<'procesados' | 'no_procesados'>('procesados');
@@ -688,22 +841,29 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       documentContext,
       classificationOverride,
       force,
+      processingMode = 'all',
     }: {
       file: File | null;
       existingFileId: string | null;
       documentContext?: IfcDocumentContext;
       classificationOverride?: ClassificationOverrideInput;
       force?: boolean;
-    }) => {
+      processingMode?: IfcProcessingMode;
+    }): Promise<Awaited<ReturnType<typeof pollIfcProcessStatus>> | null> => {
       setPanelStatus('processing');
+      setProcessingModeInProgress(processingMode);
       setPanelErrorMessage(null);
       try {
         let ifcFileId: string;
         if (existingFileId) {
-          const initial = await processExistingIfcFile(projectId, existingFileId, force, classificationOverride);
+          const initial = await processExistingIfcFile(
+            projectId, existingFileId, force, classificationOverride, processingMode
+          );
           ifcFileId = String(initial.ifc_file_id ?? existingFileId);
         } else if (file && documentContext) {
-          const initial = await uploadAndProcessIfcFile(projectId, file, documentContext, classificationOverride);
+          const initial = await uploadAndProcessIfcFile(
+            projectId, file, documentContext, classificationOverride, processingMode
+          );
           ifcFileId = String(initial.ifc_file_id);
         } else {
           throw new Error('No hay archivo para procesar.');
@@ -711,7 +871,11 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
         setCurrentFileId(ifcFileId);
 
         const final = await pollIfcProcessStatus(ifcFileId);
-        setPanelStatus(final.status === 'done' ? 'done' : 'error');
+        setPanelStatus(
+          final.status === 'done' ? 'done'
+            : final.status === 'properties_ready' ? 'properties_ready'
+              : 'error'
+        );
         if (final.status === 'error') {
           setPanelErrorMessage(final.error_message || 'Error al procesar el archivo.');
         }
@@ -722,10 +886,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
         if (final.status === 'done' && force) {
           setPartidasRefreshKey(prev => prev + 1);
         }
+        return final;
       } catch (err: any) {
         console.error('Error al procesar el archivo IFC:', err);
         setPanelStatus('error');
         setPanelErrorMessage(friendlyIfcErrorMessage(err));
+        return null;
+      } finally {
+        setProcessingModeInProgress(null);
       }
     },
     [projectId]
@@ -753,7 +921,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (err: any) {
-      alert(err.message || 'Error al descargar el archivo');
+      appAlert(err.message || 'Error al descargar el archivo');
     }
   };
 
@@ -769,7 +937,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       const tree = await getPartidasTree(currentFileId);
       setExcelPreview({ fileId: result.file_id, fileName: result.name, tree });
     } catch (err: any) {
-      alert(err.message || 'Error al generar el Excel');
+      appAlert(err.message || 'Error al generar el Excel');
     } finally {
       setExportingExcel(false);
     }
@@ -792,7 +960,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       await projectService.deleteProjectFile(projectId, excelPreview.fileId);
       setExcelPreview(null);
     } catch (err: any) {
-      alert(err.message || 'No se pudo cancelar/eliminar el Excel generado.');
+      appAlert(err.message || 'No se pudo cancelar/eliminar el Excel generado.');
     } finally {
       setCancelingExcelPreview(false);
     }
@@ -840,6 +1008,10 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     setFileAwaitingContext(pendingLocalFile);
     setPendingLocalFile(null);
     setPendingLocalBuffer(null);
+    setIsReprocessFlow(false);
+    setModalProcessingMode('all');
+    setPropertiesExtractedForModal(false);
+    setValidationScope('none');
 
     setShowDocumentModal(true);
   };
@@ -876,7 +1048,16 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   };
 
   const handleConfirmDocumentContext = async () => {
-    if (!fileAwaitingContext || !isDocumentContextReady) return;
+    if (!fileAwaitingContext || panelStatus === 'processing') return;
+    setValidationScope('process');
+    if (!isDocumentContextReady) {
+      focusDocumentContext();
+      return;
+    }
+    if (overrideMode === 'manual' && !overrideManualFields.code_property_name) {
+      focusModalField('ifc-property-code-trigger');
+      return;
+    }
 
     const documentContext: IfcDocumentContext =
       documentMode === 'new'
@@ -895,16 +1076,89 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     });
   };
 
+  const runPropertiesExtraction = async (usesExistingFile: boolean) => {
+    if (!fileAwaitingContext || panelStatus === 'processing') return;
+    setPropertyProcessingError(null);
+    const documentContext: IfcDocumentContext | undefined = usesExistingFile
+      ? undefined
+      : documentMode === 'new'
+        ? { specialtyId: selectedSpecialtyId!, documentName: newDocumentName.trim() || undefined }
+        : { replacesIfcDocumentId: selectedDocumentId! };
+
+    const result = await runProcessing({
+      file: usesExistingFile ? null : fileAwaitingContext,
+      existingFileId: usesExistingFile ? currentFileId : null,
+      documentContext,
+      classificationOverride: overridePrefixMode === 'custom'
+        ? { property_prefix: overridePrefix }
+        : undefined,
+      force: usesExistingFile,
+      processingMode: 'properties',
+    });
+    if (result?.status !== 'properties_ready') {
+      if (!usesExistingFile && result) {
+        setIsReprocessFlow(true);
+      }
+      setPropertyProcessingError('No se pudieron procesar las propiedades del archivo.');
+      return;
+    }
+
+    setPropertiesExtractedForModal(true);
+    setIsReprocessFlow(true);
+    setModalProcessingMode('metrados');
+    try {
+      const fields = await getAvailableElementoConjuntoFields(projectId);
+      setAvailableIfcProperties(fields.ifc_properties);
+    } catch (err: any) {
+      setPropertyProcessingError(err.message || 'No se pudieron cargar las propiedades recién extraídas.');
+    }
+  };
+
+  const handleProcessOnlyProperties = async () => {
+    if (!fileAwaitingContext || panelStatus === 'processing') return;
+    const usesExistingFile = isReprocessFlow || propertiesExtractedForModal;
+    if (usesExistingFile && !currentFileId) return;
+    if (!usesExistingFile && !isDocumentContextReady) {
+      setValidationScope('document');
+      focusDocumentContext();
+      return;
+    }
+
+    if (!usesExistingFile) {
+      setShowPropertySaveConfirmation(true);
+      return;
+    }
+
+    await runPropertiesExtraction(true);
+  };
+
+  const handleConfirmPropertySave = async () => {
+    setShowPropertySaveConfirmation(false);
+    await runPropertiesExtraction(false);
+  };
+
   // "Reprocesar" — a diferencia de handleConfirmDocumentContext, no
   // manda documentContext: el service lo ignora en un reproceso (el
   // ifc_files/ifc_documents ya existe, ver ProcessIfcMetradosBodySchema
   // en el backend), la única parte que de verdad aplica es el override
   // de clasificación.
   const handleConfirmReprocess = async () => {
-    if (!currentFileId) return;
+    if (!currentFileId || panelStatus === 'processing') return;
+    setValidationScope('process');
+    if (overrideMode === 'manual' && !overrideManualFields.code_property_name) {
+      focusModalField('ifc-property-code-trigger');
+      return;
+    }
     const classificationOverride = buildClassificationOverride();
+    const processingMode = modalProcessingMode;
     closeDocumentModal();
-    await runProcessing({ file: null, existingFileId: currentFileId, force: true, classificationOverride });
+    await runProcessing({
+      file: null,
+      existingFileId: currentFileId,
+      force: true,
+      classificationOverride,
+      processingMode,
+    });
   };
 
   const cancelPendingLocal = () => {
@@ -913,10 +1167,15 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   };
 
   const handleProcesarDesdeMetrados = () => {
-    if (currentFileId) {
+    if (panelStatus === 'properties_ready') {
+      handleReprocesarMetrados();
+    } else if (currentFileId) {
       runProcessing({ file: null, existingFileId: currentFileId });
     } else if (ifcFile) {
       setFileAwaitingContext(ifcFile);
+      setIsReprocessFlow(false);
+      setModalProcessingMode('all');
+      setValidationScope('none');
       setShowDocumentModal(true);
     }
   };
@@ -931,13 +1190,15 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   // ciegas la de la última vez. El propio botón "Reprocesar" del modal
   // ya funciona como confirmación — no hace falta un window.confirm
   // encima.
-  const handleReprocesar = () => {
+  const handleReprocesar = async () => {
     if (!currentFileId) return;
+    setModalProcessingMode('all');
+    setPropertiesExtractedForModal(false);
     if (!ifcFile) {
       // No debería pasar (ifcFile se completa al cargar cualquier
       // archivo, ver loadBufferIntoViewer) — por las dudas, reprocesa
       // con la config del proyecto tal cual, sin mostrar el modal.
-      const confirmed = window.confirm(
+      const confirmed = await appConfirm(
         '¿Volver a procesar este archivo con la configuración del proyecto? Puede tardar varios minutos.'
       );
       if (!confirmed) return;
@@ -946,6 +1207,26 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     }
     setFileAwaitingContext(ifcFile);
     setIsReprocessFlow(true);
+    setValidationScope('none');
+    setShowDocumentModal(true);
+  };
+
+  const handleReprocesarMetrados = () => {
+    if (!currentFileId) return;
+    setModalProcessingMode('metrados');
+    setPropertiesExtractedForModal(false);
+    if (!ifcFile) {
+      runProcessing({
+        file: null,
+        existingFileId: currentFileId,
+        force: true,
+        processingMode: 'metrados',
+      });
+      return;
+    }
+    setFileAwaitingContext(ifcFile);
+    setIsReprocessFlow(true);
+    setValidationScope('none');
     setShowDocumentModal(true);
   };
 
@@ -999,7 +1280,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
       if (initialStatus === 'processing') {
         try {
           const final = await pollIfcProcessStatus(selectedLoadedFileId);
-          setPanelStatus(final.status === 'done' ? 'done' : 'error');
+          setPanelStatus(ifcStatusToPanelStatus(final.status));
           if (final.status === 'error') {
             setPanelErrorMessage(final.error_message || 'Error al procesar el archivo.');
           }
@@ -1063,13 +1344,13 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     try {
       const result = await getElementMetrado(currentFileId, expressId);
       if (!result.partida) {
-        alert('Este elemento no está clasificado en ninguna partida.');
+        appAlert('Este elemento no está clasificado en ninguna partida.');
         return;
       }
       setPanelOpen(true);
       setFocusPartida({ ...result.partida, expressId });
     } catch (err: any) {
-      alert(err.message || 'No se pudo buscar la partida de este elemento.');
+      appAlert(err.message || 'No se pudo buscar la partida de este elemento.');
     }
   }, [currentFileId]);
 
@@ -1226,6 +1507,16 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                       Reprocesar
                     </button>
                   )}
+                  {panelStatus === 'done' && canProcess && (
+                    <button
+                      onClick={handleReprocesarMetrados}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-600 text-xs font-semibold hover:border-[#0056b3] hover:text-[#0056b3] hover:bg-blue-50 transition-colors flex-shrink-0 whitespace-nowrap"
+                      title="Recalcular los metrados sin volver a guardar las propiedades"
+                    >
+                      <RotateCcw size={13} />
+                      Solo metrados
+                    </button>
+                  )}
                   {/* BOTÓN EXPORTAR EXCEL */}
                   {panelStatus === 'done' && canExport && (
                     <button
@@ -1325,6 +1616,26 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                     <FileSearch size={22} className="text-slate-400" />
                   </div>
                   <p className="text-sm font-medium text-slate-500">Carga un archivo para ver los metrados</p>
+                </div>
+              ) : panelStatus === 'properties_ready' ? (
+                <div className="rounded bg-amber-50 text-amber-900 border border-amber-200 p-6 flex flex-col items-center text-center gap-3">
+                  <CheckCircle2 size={22} />
+                  <p className="text-sm font-bold tracking-wide">PROPIEDADES listas</p>
+                  <p className="text-xs text-amber-800">
+                    Las propiedades del IFC ya se guardaron. Configura código, descripción y unidad para calcular los metrados.
+                  </p>
+                  {canProcess ? (
+                    <button
+                      onClick={handleReprocesarMetrados}
+                      className="px-4 py-2 bg-[#0056b3] text-white rounded text-xs font-bold hover:bg-[#004494] transition-colors"
+                    >
+                      Procesar solo metrados
+                    </button>
+                  ) : (
+                    <p className="text-xs text-slate-500 italic">
+                      No tenés permiso para procesar archivos en este proyecto
+                    </p>
+                  )}
                 </div>
               ) : panelStatus === 'unprocessed' ? (
                 <div className="rounded bg-slate-200 text-slate-800 p-6 flex flex-col items-center text-center gap-3">
@@ -1479,7 +1790,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             <div className="w-px h-6 bg-gray-200 mx-0.5" />
 
             <button
-              onClick={() => alert('Sincronización con Revit: próximamente disponible.')}
+              onClick={() => appAlert('Sincronización con Revit: próximamente disponible.')}
               className="flex flex-col items-center gap-0.5 px-2 py-1 rounded text-gray-700 hover:bg-gray-100 hover:text-[#0056b3] transition-colors duration-200"
             >
               <RefreshCw size={14} />
@@ -1489,7 +1800,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             <div className="w-px h-6 bg-gray-200 mx-0.5" />
 
             <button
-              onClick={() => alert('Descarga de datos: próximamente disponible.')}
+              onClick={() => appAlert('Descarga de datos: próximamente disponible.')}
               className="flex flex-col items-center gap-0.5 px-2 py-1 rounded text-gray-700 hover:bg-gray-100 hover:text-[#0056b3] transition-colors duration-200"
               title="Descargar datos"
             >
@@ -1688,7 +1999,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-800">
-                  {isReprocessFlow ? 'Reprocesar archivo' : '¿Qué es este archivo?'}
+                  {propertiesExtractedForModal
+                    ? 'Configurar propiedades y metrados'
+                    : isReprocessFlow ? 'Reprocesar archivo' : '¿Qué es este archivo?'}
                 </p>
                 <p className="text-xs text-slate-500 truncate">{fileAwaitingContext.name}</p>
               </div>
@@ -1697,8 +2010,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             <div className="p-5 overflow-y-auto space-y-4">
               {isReprocessFlow && (
                 <p className="text-xs text-slate-500">
-                  Se va a volver a generar todo — metrados, partidas y
-                  elementos — con la clasificación que elijas abajo.
+                  {modalProcessingMode === 'metrados'
+                    ? 'Se recalcularán las partidas y los metrados sin reemplazar las propiedades guardadas.'
+                    : 'Puede procesar el archivo completo o extraer solo sus propiedades. Al extraerlas, los metrados anteriores se quitarán y podrán calcularse después.'}
+                </p>
+              )}
+              {propertiesExtractedForModal && (
+                <p className="text-xs text-emerald-700">
+                  Las propiedades ya están vinculadas a este archivo. Selecciona aquí código, descripción y unidad antes de calcular los metrados.
                 </p>
               )}
 
@@ -1724,20 +2043,30 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                 {documentMode === 'new' && (
                   <div className="mt-3 space-y-3 pl-6">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
+                      <label className={`block text-[11px] font-semibold uppercase tracking-wide mb-1 ${
+                        specialtyFieldHasError ? 'text-red-700' : 'text-slate-500'
+                      }`}>
                         Especialidad <span className="text-red-500">*</span>
                       </label>
                       <select
+                        id="ifc-specialty-select"
                         value={selectedSpecialtyId ?? ''}
                         onChange={(e) => setSelectedSpecialtyId(e.target.value ? Number(e.target.value) : null)}
                         disabled={specialtiesLoading}
-                        className="w-full px-3 py-2 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3] bg-white"
+                        className={`w-full px-3 py-2 border rounded text-sm outline-none focus:ring-2 bg-white ${
+                          specialtyFieldHasError
+                            ? 'border-red-500 focus:ring-red-300'
+                            : 'border-gray-200 focus:ring-[#0056b3]'
+                        }`}
                       >
                         <option value="">{specialtiesLoading ? 'Cargando...' : 'Seleccionar especialidad'}</option>
                         {specialties.map((s) => (
                           <option key={s.ifc_specialty_id} value={s.ifc_specialty_id}>{s.name}</option>
                         ))}
                       </select>
+                      {specialtyFieldHasError && (
+                        <p className="mt-1 text-[11px] text-red-600">Selecciona una especialidad.</p>
+                      )}
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
@@ -1772,9 +2101,14 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
                 {documentMode === 'version' && (
                   <div className="mt-3 pl-6 space-y-2">
-                    <div className="flex items-center border border-gray-200 rounded px-2.5 py-1.5 gap-2 focus-within:ring-2 focus-within:ring-[#0056b3]">
+                    <div className={`flex items-center border rounded px-2.5 py-1.5 gap-2 focus-within:ring-2 ${
+                      documentFieldHasError
+                        ? 'border-red-500 focus-within:ring-red-300'
+                        : 'border-gray-200 focus-within:ring-[#0056b3]'
+                    }`}>
                       <Search size={13} className="text-slate-400 flex-shrink-0" />
                       <input
+                        id="ifc-document-search"
                         type="text"
                         value={documentSearch}
                         onChange={(e) => setDocumentSearch(e.target.value)}
@@ -1783,7 +2117,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                       />
                     </div>
 
-                    <div className="max-h-48 overflow-y-auto border border-gray-100 rounded divide-y divide-gray-100">
+                    <div className={`max-h-48 overflow-y-auto border rounded divide-y divide-gray-100 ${
+                      documentFieldHasError ? 'border-red-500' : 'border-gray-100'
+                    }`}>
                       {documentsLoading ? (
                         <p className="text-xs text-slate-400 text-center py-4">Cargando documentos...</p>
                       ) : filteredDocuments.length === 0 ? (
@@ -1817,6 +2153,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                         })
                       )}
                     </div>
+                    {documentFieldHasError && (
+                      <p className="text-[11px] text-red-600">Selecciona el documento que recibirá la nueva versión.</p>
+                    )}
                   </div>
                 )}
               </label>
@@ -1833,6 +2172,76 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                   <p className="text-xs text-slate-500 mt-0.5">
                     Define cómo el sistema identifica a qué partida pertenece cada elemento al subir un IFC.
                   </p>
+                </div>
+
+                {/* El prefijo se define antes de seleccionar código,
+                    descripción y unidad, porque controla qué propiedades
+                    se extraen y guardan para este archivo. */}
+                <div className={`rounded border p-3 ${projectConfig?.property_prefix_locked ? 'bg-gray-50 opacity-60' : 'bg-white'}`}>
+                  <p className="text-sm font-semibold text-slate-800 mb-2">Propiedades del IFC</p>
+                  <div className="flex items-center gap-2.5 mb-2">
+                    <input
+                      type="radio"
+                      checked={overridePrefixMode === 'project'}
+                      onChange={() => setOverridePrefixMode('project')}
+                      disabled={projectConfig?.property_prefix_locked}
+                      className="text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
+                    />
+                    <span className="text-sm text-slate-700">
+                      Usar el del proyecto ({projectConfig?.property_prefix || 'Sin prefijo'})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="radio"
+                      checked={overridePrefixMode === 'custom'}
+                      onChange={() => setOverridePrefixMode('custom')}
+                      disabled={projectConfig?.property_prefix_locked}
+                      className="text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
+                    />
+                    <span className="text-sm text-slate-700">Otro, solo para este archivo</span>
+                  </div>
+                  {projectConfig?.property_prefix_locked && (
+                    <p className="mt-2 text-xs text-slate-400 flex items-center gap-1.5">
+                      <Lock size={11} className="flex-shrink-0" />
+                      Bloqueado por el dueño o los administradores del proyecto.
+                    </p>
+                  )}
+                  {overridePrefixMode === 'custom' && (
+                    <div className="mt-3 pl-6">
+                      <input
+                        type="text"
+                        value={overridePrefix}
+                        onChange={(e) => setOverridePrefix(e.target.value)}
+                        placeholder="p. ej. CSRT-"
+                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
+                      />
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-500 mt-2">
+                    Filtra las propiedades que se guardarán. Puedes extraerlas sin calcular metrados.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleProcessOnlyProperties}
+                    disabled={panelStatus === 'processing'}
+                    className="mt-3 px-3 py-1.5 rounded border border-[#0056b3] text-[#0056b3] text-xs font-semibold hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {processingModeInProgress === 'properties' ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2 size={13} className="animate-spin" />
+                        Procesando propiedades...
+                      </span>
+                    ) : isReprocessFlow || propertiesExtractedForModal ? 'Reprocesar propiedades' : 'Procesar propiedades'}
+                  </button>
+                  {propertiesExtractedForModal && (
+                    <p className="text-xs text-emerald-700 mt-2">
+                      Propiedades guardadas: {availableIfcProperties.length} opciones disponibles.
+                    </p>
+                  )}
+                  {propertyProcessingError && (
+                    <p className="text-xs text-red-600 mt-2">{propertyProcessingError}</p>
+                  )}
                 </div>
 
                 {/* Override de modo */}
@@ -1929,14 +2338,26 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                   )}
 
                   {overrideMode === 'manual' && (
-                    <div className="mt-3 pl-6 space-y-2">
-                      <select
+                    <div className="mt-3 pl-6 space-y-3">
+                      {availableIfcProperties.length === 0 && (
+                        <p role="status" className="text-[11px] text-amber-700">
+                          {processingModeInProgress === 'properties'
+                            ? 'Extrayendo propiedades del IFC...'
+                            : propertiesExtractedForModal
+                              ? 'No se encontraron propiedades. Revisa el prefijo seleccionado.'
+                              : 'No hay propiedades cargadas. Primero procesa las propiedades del IFC.'}
+                        </p>
+                      )}
+                      <IfcPropertySelect
+                        id="ifc-property-code"
+                        label="Código de partida (obligatorio)"
+                        helpText="Selecciona el código."
+                        placeholder="Seleccionar propiedad del código"
                         value={classificationPropertyValue(overrideManualFields.code_property_set, overrideManualFields.code_property_name)}
-                        onChange={(e) => updateOverrideProperty('code_property_set', 'code_property_name', e.target.value)}
-                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                      >
-                        {classificationPropertyOptionsFor()}
-                      </select>
+                        options={classificationPropertyOptions}
+                        hasError={codeFieldHasError}
+                        onChange={(value) => updateOverrideProperty('code_property_set', 'code_property_name', value)}
+                      />
                       <div className="hidden">
                         <input
                           type="text"
@@ -1953,13 +2374,15 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                           className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
                         />
                       </div>
-                      <select
+                      <IfcPropertySelect
+                        id="ifc-property-description"
+                        label="Descripción de partida (opcional)"
+                        helpText="Selecciona la descripción."
+                        placeholder="Seleccionar propiedad de descripción"
                         value={classificationPropertyValue(overrideManualFields.description_property_set, overrideManualFields.description_property_name)}
-                        onChange={(e) => updateOverrideProperty('description_property_set', 'description_property_name', e.target.value)}
-                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                      >
-                        {classificationPropertyOptionsFor()}
-                      </select>
+                        options={classificationPropertyOptions}
+                        onChange={(value) => updateOverrideProperty('description_property_set', 'description_property_name', value)}
+                      />
                       <div className="hidden">
                         <input
                           type="text"
@@ -1976,13 +2399,15 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                           className="flex-1 px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
                         />
                       </div>
-                      <select
+                      <IfcPropertySelect
+                        id="ifc-property-unit"
+                        label="Unidad de metrado (opcional)"
+                        helpText="Selecciona la unidad."
+                        placeholder="Seleccionar propiedad de unidad"
                         value={classificationPropertyValue(overrideManualFields.unit_property_set, overrideManualFields.unit_property_name)}
-                        onChange={(e) => updateOverrideProperty('unit_property_set', 'unit_property_name', e.target.value)}
-                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                      >
-                        {classificationPropertyOptionsFor()}
-                      </select>
+                        options={classificationPropertyOptions}
+                        onChange={(value) => updateOverrideProperty('unit_property_set', 'unit_property_name', value)}
+                      />
                       <div className="hidden">
                         <input
                           type="text"
@@ -2065,54 +2490,6 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                   )}
                 </div>
 
-                {/* Override de prefijo */}
-                <div className={`rounded border p-3 ${projectConfig?.property_prefix_locked ? 'bg-gray-50 opacity-60' : 'bg-white'}`}>
-                  <div className="flex items-center gap-2.5 mb-2">
-                    <input
-                      type="radio"
-                      checked={overridePrefixMode === 'project'}
-                      onChange={() => setOverridePrefixMode('project')}
-                      disabled={projectConfig?.property_prefix_locked}
-                      className="text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
-                    />
-                    <span className="text-sm text-slate-700">
-                      Usar el del proyecto ({projectConfig?.property_prefix || 'Sin prefijo'})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      type="radio"
-                      checked={overridePrefixMode === 'custom'}
-                      onChange={() => setOverridePrefixMode('custom')}
-                      disabled={projectConfig?.property_prefix_locked}
-                      className="text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
-                    />
-                    <span className="text-sm text-slate-700">Otro, solo para esta subida</span>
-                  </div>
-
-                  {projectConfig?.property_prefix_locked && (
-                    <p className="mt-2 text-xs text-slate-400 flex items-center gap-1.5">
-                      <Lock size={11} className="flex-shrink-0" />
-                      Bloqueado por el dueño o los administradores del proyecto.
-                    </p>
-                  )}
-
-                  {overridePrefixMode === 'custom' && (
-                    <div className="mt-3 pl-6">
-                      <input
-                        type="text"
-                        value={overridePrefix}
-                        onChange={(e) => setOverridePrefix(e.target.value)}
-                        placeholder="p.ej. CSRT-"
-                        className="w-full px-3 py-1.5 border border-gray-200 rounded text-sm outline-none focus:ring-2 focus:ring-[#0056b3]"
-                      />
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs text-slate-500 -mt-2">
-                  Sirve para diferenciar las propiedades que alguien completó a mano en el IFC de las
-                  que Revit genera automáticamente. Se aplica sin importar qué opción elegiste arriba.
-                </p>
               </div>
             </div>
 
@@ -2125,17 +2502,76 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
               </button>
               <button
                 onClick={isReprocessFlow ? handleConfirmReprocess : handleConfirmDocumentContext}
-                disabled={(!isReprocessFlow && !isDocumentContextReady) || (overrideMode === 'manual' && !overrideManualFields.code_property_name)}
+                disabled={panelStatus === 'processing'}
                 className={`px-5 py-1.5 rounded text-sm font-semibold transition-colors ${
-                  (isReprocessFlow || isDocumentContextReady) && !(overrideMode === 'manual' && !overrideManualFields.code_property_name)
+                  panelStatus !== 'processing'
                     ? 'bg-[#0056b3] text-white hover:bg-[#004494]'
                     : 'bg-gray-200 text-gray-400 cursor-not-allowed'
                 }`}
               >
-                {isReprocessFlow ? 'Reprocesar' : 'Continuar'}
+                {panelStatus === 'processing' ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 size={14} className="animate-spin" />
+                    {processingModeInProgress === 'properties'
+                      ? 'Procesando propiedades...'
+                      : processingModeInProgress === 'metrados'
+                        ? 'Calculando metrados...'
+                        : 'Procesando archivo...'}
+                  </span>
+                ) : modalProcessingMode === 'metrados'
+                  ? `${propertiesExtractedForModal ? 'Procesar' : 'Reprocesar'} solo metrados`
+                  : isReprocessFlow ? 'Reprocesar' : 'Continuar'}
               </button>
             </div>
           </div>
+        </div>,
+        document.body
+      )}
+
+      {showPropertySaveConfirmation && fileAwaitingContext && createPortal(
+        <div className="fixed inset-0 z-[10400] flex items-center justify-center bg-black/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ifc-property-save-title"
+            aria-describedby="ifc-property-save-description"
+            className="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-start gap-3 border-b border-gray-100 px-5 py-4">
+              <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-blue-50 text-[#0056b3]">
+                <FileStack size={19} />
+              </div>
+              <div className="min-w-0">
+                <h3 id="ifc-property-save-title" className="text-sm font-semibold text-slate-800">
+                  Guardar archivo para extraer propiedades
+                </h3>
+                <p id="ifc-property-save-description" className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Para extraer las propiedades, el archivo{' '}
+                  <span className="font-medium text-slate-700">“{fileAwaitingContext.name}”</span>{' '}
+                  se guardará {documentMode === 'version'
+                    ? 'como una nueva versión del documento seleccionado'
+                    : 'en el proyecto'}.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 bg-gray-50/70 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setShowPropertySaveConfirmation(false)}
+                className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-gray-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPropertySave}
+                disabled={panelStatus === 'processing'}
+                className="rounded-lg bg-[#0056b3] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#004494] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Guardar y extraer propiedades
+              </button>
+            </div>
+          </section>
         </div>,
         document.body
       )}

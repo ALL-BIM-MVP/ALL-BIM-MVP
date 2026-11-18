@@ -1,3 +1,4 @@
+import { appConfirm, appPrompt } from '../../context/AppDialogProvider';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Check, CircleHelp, Database, FileSpreadsheet, Loader2,
@@ -1067,7 +1068,7 @@ const CostosTab: React.FC<CostosTabProps> = ({ projectId }) => {
       setFeedback({ type: 'error', message: 'Guarda la consolidación antes de cerrar el periodo.' });
       return;
     }
-    if (!window.confirm('Al cerrar, el periodo quedará protegido contra cambios. ¿Deseas continuar?')) return;
+    if (!await appConfirm('Al cerrar, el periodo quedará protegido contra cambios. ¿Deseas continuar?')) return;
     try {
       await closeCostsConsolidation(projectId, current.consolidation_id);
       await refreshRecords();
@@ -1081,7 +1082,7 @@ const CostosTab: React.FC<CostosTabProps> = ({ projectId }) => {
   const reopenPeriod = async () => {
     const current = activeConsolidation ?? currentSavedConsolidation;
     if (!current) return;
-    const reason = window.prompt('Indica por qué necesitas reabrir este periodo cerrado:');
+    const reason = await appPrompt('Indica por qué necesitas reabrir este periodo cerrado:');
     if (!reason?.trim()) return;
     try {
       await reopenCostsConsolidation(projectId, current.consolidation_id, reason.trim());

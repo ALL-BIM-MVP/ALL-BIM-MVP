@@ -306,7 +306,11 @@ export const processIfcMetradosService = async (
         // procesamiento que ni siquiera va a arrancar.
         const resolved = await resolveClassificationForProcessing(projectId, body.classification_override);
         classificationSnapshot = resolved.snapshot;
-        decision = await decideProcessingState(fileId, force ?? false, newFileContext);
+        decision = await decideProcessingState(
+            fileId,
+            (force ?? false) || body.processing_mode !== "all",
+            newFileContext
+        );
     } catch (error) {
         // Si el archivo se acaba de subir por multipart y algo de lo de
         // arriba falló (ej. IFC_SPECIALTY_REQUIRED, MODE_LOCKED,
@@ -321,7 +325,7 @@ export const processIfcMetradosService = async (
     const { shouldSpawn, row } = decision;
 
     if (shouldSpawn) {
-        void runIfcProcessing(fileId, filePath, classificationSnapshot);
+        void runIfcProcessing(fileId, filePath, classificationSnapshot, body.processing_mode);
     }
 
     return { status: transformIfcFileStatus(row), justStarted: shouldSpawn };

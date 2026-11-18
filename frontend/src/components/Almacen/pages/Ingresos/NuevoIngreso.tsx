@@ -1,3 +1,4 @@
+import { appAlert } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Plus, Trash2, MapPin, X } from 'lucide-react';
 import CiudadModal from '../../components/CiudadModal';
@@ -132,7 +133,7 @@ const NuevoIngreso: React.FC<NuevoIngresoProps> = ({ projectId, onCreated, onCan
         locations: [],
       })));
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar la orden.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar la orden.');
     }
   };
 
@@ -290,18 +291,18 @@ const NuevoIngreso: React.FC<NuevoIngresoProps> = ({ projectId, onCreated, onCan
   };
 
   const submit = async () => {
-    if (!supplierId) { window.alert('Elegí un proveedor.'); return; }
-    if (!deliveryNoteSeries.trim() || !deliveryNoteNumber.trim()) { window.alert('Falta la serie o el número de la guía de remisión.'); return; }
+    if (!supplierId) { appAlert('Elegí un proveedor.'); return; }
+    if (!deliveryNoteSeries.trim() || !deliveryNoteNumber.trim()) { appAlert('Falta la serie o el número de la guía de remisión.'); return; }
 
     const payloadItems = [];
     for (const item of items) {
-      if (!isFromOrder && !item.productId) { window.alert('Todos los ítems necesitan un producto.'); return; }
+      if (!isFromOrder && !item.productId) { appAlert('Todos los ítems necesitan un producto.'); return; }
       const total = parseFloat(item.cantidad);
-      if (!total || total <= 0) { window.alert('La cantidad del ítem tiene que ser mayor a 0.'); return; }
-      if (item.locations.length === 0) { window.alert('Cada ítem necesita al menos una ubicación.'); return; }
+      if (!total || total <= 0) { appAlert('La cantidad del ítem tiene que ser mayor a 0.'); return; }
+      if (item.locations.length === 0) { appAlert('Cada ítem necesita al menos una ubicación.'); return; }
       const sum = sumLocations(item);
       if (Math.abs(sum - total) > 1e-6) {
-        window.alert(`La suma de las cantidades por ubicación (${sum}) tiene que ser igual a la cantidad total del ítem (${total}).`);
+        appAlert(`La suma de las cantidades por ubicación (${sum}) tiene que ser igual a la cantidad total del ítem (${total}).`);
         return;
       }
       payloadItems.push({
@@ -332,7 +333,7 @@ const NuevoIngreso: React.FC<NuevoIngresoProps> = ({ projectId, onCreated, onCan
       await persistLocationPoses(receipt);
       onCreated(receipt);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo registrar el ingreso.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo registrar el ingreso.');
     } finally {
       setSaving(false);
     }

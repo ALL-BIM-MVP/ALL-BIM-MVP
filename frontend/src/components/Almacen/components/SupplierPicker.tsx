@@ -1,3 +1,4 @@
+import { appAlert } from '../../../context/AppDialogProvider';
 import React, { useState } from 'react';
 import SearchCombobox from './SearchCombobox';
 import { Field, FieldFlag, flagClass } from './FormField';
@@ -35,7 +36,7 @@ const SupplierPicker: React.FC<SupplierPickerProps> = ({ projectId, selected, on
       onSelect(created);
       setCreating(false);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear el proveedor.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear el proveedor.');
     } finally {
       setSaving(false);
     }

@@ -1,4 +1,5 @@
 // src/components/RegisterInvitedForm.tsx
+import { appAlert } from '../../context/AppDialogProvider';
 import React, { useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { useAuth as useAuthContext } from '../../context/AuthContext';
@@ -28,7 +29,7 @@ export default function RegisterInvitedForm({ invitationData, token }: RegisterI
       loginWithResponse(response);
       navigate('/dashboard/projects');
     } catch (error: any) {
-      alert(error.message);
+      appAlert(error.message);
     }
   };
 

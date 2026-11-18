@@ -1,4 +1,5 @@
 import type { IfcClassificationSnapshot } from "./ifc-classification.models.js";
+import type { IfcProcessingStatus } from "./ifc-files.models.js";
 
 export interface IfcSpecialtyRow {
     ifc_specialty_id: number;
@@ -20,7 +21,7 @@ export interface IfcDocumentVersionRow {
     ifc_file_id: number;
     version_number: number;
     is_current: boolean;
-    status: "processing" | "done" | "error";
+    status: IfcProcessingStatus;
     error_message: string | null;
     processed_at: Date | null;
     uploaded_at: Date;

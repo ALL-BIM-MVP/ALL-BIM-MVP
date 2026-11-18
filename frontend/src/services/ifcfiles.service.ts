@@ -4,7 +4,8 @@
 
 import { api, BASE_URL } from './api';
 
-export type IfcStatus = 'processing' | 'done' | 'error' | null;
+export type IfcStatus = 'processing' | 'properties_ready' | 'done' | 'error' | null;
+export type IfcProcessingMode = 'all' | 'properties' | 'metrados';
 
 
 
@@ -96,7 +97,7 @@ export interface IfcFile {
 
 export interface IfcProcessStatus {
   ifc_file_id?: number;
-  status: 'processing' | 'done' | 'error';
+  status: 'processing' | 'properties_ready' | 'done' | 'error';
   schema_version: string | null;
   processed_at: string | null;
   error_message: string | null;
@@ -150,13 +151,15 @@ export const processExistingIfcFile = async (
   projectId: number,
   fileId: string,
   force = false,
-  classificationOverride?: ClassificationOverrideInput
+  classificationOverride?: ClassificationOverrideInput,
+  processingMode: IfcProcessingMode = 'all'
 ): Promise<IfcProcessStatus> => {
   const qs = force ? '?force=true' : '';
   const response = await api.post(
     `/api/projects/${projectId}/ifc-metrados/process${qs}`,
     {
       file_id: Number(fileId),
+      processing_mode: processingMode,
       // El backend lo acepta también al reprocesar (force=true) — solo
       // ignora document_name/specialty_id/replaces_ifc_document_id en
       // ese caso, no esto (ver el comentario largo en
@@ -178,10 +181,12 @@ export const uploadAndProcessIfcFile = async (
   projectId: number,
   file: File,
   documentContext: IfcDocumentContext,
-  classificationOverride?: ClassificationOverrideInput
+  classificationOverride?: ClassificationOverrideInput,
+  processingMode: IfcProcessingMode = 'all'
 ): Promise<IfcProcessStatus> => {
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('processing_mode', processingMode);
   if ('specialtyId' in documentContext) {
     formData.append('specialty_id', String(documentContext.specialtyId));
     if (documentContext.documentName) {
@@ -226,7 +231,7 @@ export const pollIfcProcessStatus = async (
 ): Promise<IfcProcessStatus> => {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const status = await getIfcProcessStatus(ifcFileId);
-    if (status.status === 'done' || status.status === 'error') {
+    if (status.status === 'done' || status.status === 'properties_ready' || status.status === 'error') {
       return status;
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
@@ -255,7 +260,7 @@ export interface IfcDocumentVersion {
   ifc_file_id: string;
   version_number: number;
   is_current: boolean;
-  status: 'processing' | 'done' | 'error';
+  status: 'processing' | 'properties_ready' | 'done' | 'error';
   error_message: string | null;
   processed_at: string | null;
   uploaded_at: string;

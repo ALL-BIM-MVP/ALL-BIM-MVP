@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from '../../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Pencil, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { purchaseOrderService } from '../../../../services/almacen/purchaseOrder.service';
@@ -173,7 +174,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       })));
       setQuotationDetail(full);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar la cotización.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar la cotización.');
     }
   };
 
@@ -196,7 +197,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       })));
       setRequisitionDetail(full);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo cargar el requerimiento.');
     }
   };
 
@@ -296,11 +297,11 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
 
   const createOrder = async () => {
     if (!selectedSupplier || !formNumber.trim()) {
-      window.alert('Completá el proveedor y el número de la orden.');
+      appAlert('Completá el proveedor y el número de la orden.');
       return;
     }
-    if (mode === 'quotation' && !selectedQuotation) { window.alert('Elegí la cotización de origen.'); return; }
-    if (mode === 'requisition' && !selectedRequisition) { window.alert('Elegí el requerimiento de origen.'); return; }
+    if (mode === 'quotation' && !selectedQuotation) { appAlert('Elegí la cotización de origen.'); return; }
+    if (mode === 'requisition' && !selectedRequisition) { appAlert('Elegí el requerimiento de origen.'); return; }
 
     const items: PurchaseOrderItemInput[] = lines
       .filter((l) => l.checked && (l.sourceId !== null || l.product) && parseFloat(l.quantity) > 0 && l.lineTotal.trim() !== '')
@@ -316,7 +317,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
         return { ...base, product_id: l.product!.product_id };
       });
     if (items.length === 0) {
-      window.alert('Marcá al menos un material o equipo con cantidad y total.');
+      appAlert('Marcá al menos un material o equipo con cantidad y total.');
       return;
     }
 
@@ -339,7 +340,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       resetCreateForm();
       loadOrders(search);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo crear la orden.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo crear la orden.');
     } finally {
       setSaving(false);
     }
@@ -352,7 +353,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
         setDetail(d);
         setView('detail');
       })
-      .catch((err) => window.alert(err instanceof Error ? err.message : 'No se pudo abrir la orden.'));
+      .catch((err) => appAlert(err instanceof Error ? err.message : 'No se pudo abrir la orden.'));
   };
 
   const backToList = () => {
@@ -366,12 +367,12 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
 
   const removeOrder = async () => {
     if (!detail) return;
-    if (!window.confirm(`¿Eliminar la orden ${detail.number}?`)) return;
+    if (!await appConfirm(`¿Eliminar la orden ${detail.number}?`)) return;
     try {
       await purchaseOrderService.deleteOrder(projectId, detail.purchase_order_id);
       backToList();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo eliminar la orden.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo eliminar la orden.');
     }
   };
 
@@ -383,7 +384,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       const updated = await purchaseOrderService.setFile(projectId, detail.purchase_order_id, uploaded.file_id);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo adjuntar el archivo.');
     } finally {
       setUploadingFile(false);
     }
@@ -395,7 +396,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       const updated = await purchaseOrderService.setFile(projectId, detail.purchase_order_id, null);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el archivo.');
     }
   };
 
@@ -424,7 +425,7 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
       setDetail(updated);
       setAddingLine(false);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo agregar el material o equipo.');
     } finally {
       setSavingLine(false);
     }
@@ -446,12 +447,12 @@ const OrdenesCompra: React.FC<OrdenesCompraProps> = ({ projectId }) => {
 
   const removeLine = async (itemId: string) => {
     if (!detail) return;
-    if (!window.confirm('¿Quitar este material o equipo?')) return;
+    if (!await appConfirm('¿Quitar este material o equipo?')) return;
     try {
       const updated = await purchaseOrderService.removeItem(projectId, detail.purchase_order_id, itemId);
       setDetail(updated);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
+      appAlert(err instanceof Error ? err.message : 'No se pudo quitar el material o equipo.');
     }
   };
 

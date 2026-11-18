@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import pool from "../../db/database.js";
 import { UPLOADS_DIR } from "../../middlewares/upload.midleware.js";
 import type { IfcClassificationSnapshot } from "../../models/metrados/ifc-classification.models.js";
+import type { IfcProcessingMode } from "../../models/metrados/ifc-files.models.js";
 import { generateFragmentsForIfcFile } from "./fragments-runner.js";
 import { logger } from "../../utils/logger.js";
 
@@ -270,186 +271,195 @@ const chunk = <T>(arr: readonly T[], size: number): T[][] => {
     return chunks;
 };
 
+const promoverVersionVigente = async (client: import("pg").PoolClient, ifcFileId: number): Promise<void> => {
+    const { rows: selfRows } = await client.query<{ ifc_document_id: string }>(
+        `SELECT ifc_document_id FROM ifc_files WHERE ifc_file_id = $1 FOR UPDATE`,
+        [ifcFileId]
+    );
+    const ifcDocumentId = selfRows[0]!.ifc_document_id;
+    const { rows: currentRows } = await client.query<{ ifc_file_id: string }>(
+        `SELECT ifc_file_id FROM ifc_files WHERE ifc_document_id = $1 AND is_current = true FOR UPDATE`,
+        [ifcDocumentId]
+    );
+    const oldCurrentId = currentRows[0] ? Number(currentRows[0].ifc_file_id) : null;
+
+    if (oldCurrentId !== null && oldCurrentId !== ifcFileId) {
+        await client.query(`DELETE FROM ifc_elements WHERE ifc_file_id = $1`, [oldCurrentId]);
+        await client.query(`DELETE FROM ifc_properties WHERE ifc_file_id = $1`, [oldCurrentId]);
+        await client.query(`DELETE FROM metrado_partidas WHERE ifc_file_id = $1`, [oldCurrentId]);
+        await client.query(`UPDATE ifc_files SET is_current = false WHERE ifc_file_id = $1`, [oldCurrentId]);
+    }
+};
+
+const insertarElementos = async (
+    client: import("pg").PoolClient,
+    ifcFileId: number,
+    elements: PipelineElement[],
+    actualizarExistentes = false
+): Promise<Map<number, number>> => {
+    const expressIdToElementId = new Map<number, number>();
+    for (const batch of chunk(elements, CHUNK_SIZE)) {
+        const sql = actualizarExistentes
+            ? `INSERT INTO ifc_elements (ifc_file_id, express_id, global_id, tag, ifc_type, name, level_name, space_name)
+                SELECT $1, u.express_id, u.global_id, u.tag, u.ifc_type, u.name, u.level_name, u.space_name
+                FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+                    AS u(express_id, global_id, tag, ifc_type, name, level_name, space_name)
+                ON CONFLICT (ifc_file_id, express_id) DO UPDATE SET
+                    global_id = EXCLUDED.global_id, tag = EXCLUDED.tag, ifc_type = EXCLUDED.ifc_type,
+                    name = EXCLUDED.name, level_name = EXCLUDED.level_name, space_name = EXCLUDED.space_name
+                RETURNING express_id, element_id`
+            : `INSERT INTO ifc_elements (ifc_file_id, express_id, global_id, tag, ifc_type, name, level_name, space_name)
+                SELECT $1, u.express_id, u.global_id, u.tag, u.ifc_type, u.name, u.level_name, u.space_name
+                FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+                    AS u(express_id, global_id, tag, ifc_type, name, level_name, space_name)
+                RETURNING express_id, element_id`;
+        const { rows } = await client.query<{ express_id: string; element_id: string }>(
+            sql,
+            [
+                ifcFileId,
+                batch.map((el) => el.express_id),
+                batch.map((el) => el.global_id),
+                batch.map((el) => el.tag),
+                batch.map((el) => el.ifc_type),
+                batch.map((el) => el.name),
+                batch.map((el) => el.level_name),
+                batch.map((el) => el.space_name),
+            ]
+        );
+        for (const row of rows) expressIdToElementId.set(Number(row.express_id), Number(row.element_id));
+    }
+    return expressIdToElementId;
+};
+
+const insertarPropiedades = async (
+    client: import("pg").PoolClient,
+    ifcFileId: number,
+    properties: PipelineResult["properties"],
+    expressIdToElementId: Map<number, number>
+): Promise<void> => {
+    const propKeyToId = new Map<string, number>();
+    for (const def of properties.definitions) {
+        const { rows } = await client.query<{ property_id: string }>(
+            `INSERT INTO ifc_properties (ifc_file_id, property_set, property_name)
+            VALUES ($1,$2,$3)
+            RETURNING property_id`,
+            [ifcFileId, def.property_set, def.property_name]
+        );
+        propKeyToId.set(`${def.property_set} ${def.property_name}`, Number(rows[0]!.property_id));
+    }
+
+    const valueKeyToId = new Map<string, number>();
+    for (const val of properties.values) {
+        const propertyId = propKeyToId.get(`${val.property_set} ${val.property_name}`);
+        if (propertyId === undefined) continue;
+        const { rows } = await client.query<{ value_id: string }>(
+            `INSERT INTO ifc_property_values (property_id, value)
+            VALUES ($1,$2)
+            RETURNING value_id`,
+            [propertyId, val.value]
+        );
+        valueKeyToId.set(`${propertyId} ${val.value}`, Number(rows[0]!.value_id));
+    }
+
+    const relations: { elementId: number; propertyId: number; valueId: number }[] = [];
+    for (const rel of properties.relations) {
+        const elementId = expressIdToElementId.get(rel.express_id);
+        const propertyId = propKeyToId.get(`${rel.property_set} ${rel.property_name}`);
+        if (elementId === undefined || propertyId === undefined) continue;
+        const valueId = valueKeyToId.get(`${propertyId} ${rel.value}`);
+        if (valueId !== undefined) relations.push({ elementId, propertyId, valueId });
+    }
+    for (const batch of chunk(relations, CHUNK_SIZE)) {
+        await client.query(
+            `INSERT INTO ifc_element_property_values (element_id, property_id, value_id)
+            SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[])
+            ON CONFLICT DO NOTHING`,
+            [
+                batch.map((rel) => rel.elementId),
+                batch.map((rel) => rel.propertyId),
+                batch.map((rel) => rel.valueId),
+            ]
+        );
+    }
+};
+
+const insertarPartidasYMetrados = async (
+    client: import("pg").PoolClient,
+    ifcFileId: number,
+    resultado: PipelineResult,
+    expressIdToElementId: Map<number, number>
+): Promise<void> => {
+    const codeToPartidaId = new Map<string, number>();
+    const partidasPorProfundidad = [...resultado.partidas].sort(
+        (a, b) => a.code.split(".").length - b.code.split(".").length
+    );
+    for (const partida of partidasPorProfundidad) {
+        const parentId = partida.parent_code ? codeToPartidaId.get(partida.parent_code) ?? null : null;
+        const { rows } = await client.query<{ partida_id: string }>(
+            `INSERT INTO metrado_partidas (ifc_file_id, parent_id, code, description, unit, sort_order)
+            VALUES ($1,$2,$3,$4,$5,$6)
+            RETURNING partida_id`,
+            [ifcFileId, parentId, partida.code, partida.description, partida.unit, partida.sort_order]
+        );
+        codeToPartidaId.set(partida.code, Number(rows[0]!.partida_id));
+    }
+
+    const metradoElements = resultado.metrado_elements.flatMap((element) => {
+        const partidaId = codeToPartidaId.get(element.partida_code);
+        const elementId = expressIdToElementId.get(element.express_id);
+        return partidaId === undefined || elementId === undefined
+            ? []
+            : [{ partidaId, elementId, metrado: element }];
+    });
+    for (const batch of chunk(metradoElements, CHUNK_SIZE)) {
+        await client.query(
+            `INSERT INTO metrado_elements
+                (partida_id, element_id, length, run_length, width, height, diameter, quantity, area, volume, weight, origen_metrado)
+            SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::numeric[], $4::numeric[], $5::numeric[], $6::numeric[],
+                $7::numeric[], $8::numeric[], $9::numeric[], $10::numeric[], $11::numeric[], $12::varchar[]
+            )`,
+            [
+                batch.map((row) => row.partidaId),
+                batch.map((row) => row.elementId),
+                batch.map((row) => row.metrado.length),
+                batch.map((row) => row.metrado.run_length),
+                batch.map((row) => row.metrado.width),
+                batch.map((row) => row.metrado.height),
+                batch.map((row) => row.metrado.diameter),
+                batch.map((row) => row.metrado.quantity),
+                batch.map((row) => row.metrado.area),
+                batch.map((row) => row.metrado.volume),
+                batch.map((row) => row.metrado.weight),
+                batch.map((row) => row.metrado.origen_metrado),
+            ]
+        );
+    }
+
+    const totals = calcularTotalesPorPartida(resultado.partidas, resultado.metrado_elements, codeToPartidaId);
+    for (const [partidaId, total] of totals) {
+        await client.query(
+            `INSERT INTO metrado_partida_totals (partida_id, element_count, total)
+            VALUES ($1,$2,$3)`,
+            [partidaId, total.elementCount, total.total]
+        );
+    }
+};
+
 const insertarResultado = async (
     ifcFileId: number, resultado: PipelineResult, classificationSnapshot: IfcClassificationSnapshot
 ): Promise<void> => {
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-
-        // Versionado (Fase 3): esta fila puede ser la versión vigente
-        // de su documento, una versión nueva que va a REEMPLAZAR a la
-        // vigente, o un reintento de una versión que nunca llegó a ser
-        // vigente (status='error' previo) — los tres casos se resuelven
-        // igual acá, recién al confirmarse el éxito del procesamiento
-        // (nunca antes, ver decideProcessingState en
-        // ifc-metrados.service.ts: is_current arranca en false siempre).
-        //
-        // Si hay OTRA fila vigente para el mismo documento, es la
-        // versión "tombstone" saliente: se le borran los datos
-        // derivados (mismo mecanismo de abajo) y se le apaga
-        // is_current — su fila en ifc_files/files queda intacta como
-        // registro histórico (quién subió, cuándo, el .ifc físico sigue
-        // descargable), simplemente deja de tener metrado cargado.
-        const { rows: selfRows } = await client.query<{ ifc_document_id: string }>(
-            `SELECT ifc_document_id FROM ifc_files WHERE ifc_file_id = $1 FOR UPDATE`,
-            [ifcFileId]
-        );
-        const ifcDocumentId = selfRows[0]!.ifc_document_id;
-
-        const { rows: currentRows } = await client.query<{ ifc_file_id: string }>(
-            `SELECT ifc_file_id FROM ifc_files WHERE ifc_document_id = $1 AND is_current = true FOR UPDATE`,
-            [ifcDocumentId]
-        );
-        const oldCurrentId = currentRows[0] ? Number(currentRows[0].ifc_file_id) : null;
-
-        if (oldCurrentId !== null && oldCurrentId !== ifcFileId) {
-            await client.query(`DELETE FROM ifc_elements WHERE ifc_file_id = $1`, [oldCurrentId]);
-            await client.query(`DELETE FROM ifc_properties WHERE ifc_file_id = $1`, [oldCurrentId]);
-            await client.query(`DELETE FROM metrado_partidas WHERE ifc_file_id = $1`, [oldCurrentId]);
-            await client.query(`UPDATE ifc_files SET is_current = false WHERE ifc_file_id = $1`, [oldCurrentId]);
-        }
-
-        // Los ON DELETE CASCADE del schema se llevan puestos
-        // ifc_element_property_values/ifc_property_values (vía
-        // ifc_elements/ifc_properties) y metrado_elements/
-        // metrado_partida_totals (vía metrado_partidas). Para una fila
-        // recién creada esto es un no-op — solo importa de verdad en
-        // force=true (reproceso en el lugar).
+        await promoverVersionVigente(client, ifcFileId);
         await client.query(`DELETE FROM ifc_elements WHERE ifc_file_id = $1`, [ifcFileId]);
         await client.query(`DELETE FROM ifc_properties WHERE ifc_file_id = $1`, [ifcFileId]);
         await client.query(`DELETE FROM metrado_partidas WHERE ifc_file_id = $1`, [ifcFileId]);
 
-        const expressIdToElementId = new Map<number, number>();
-        for (const batch of chunk(resultado.elements, CHUNK_SIZE)) {
-            const { rows } = await client.query<{ express_id: string; element_id: string }>(
-                `INSERT INTO ifc_elements (ifc_file_id, express_id, global_id, tag, ifc_type, name, level_name, space_name)
-                SELECT $1, u.express_id, u.global_id, u.tag, u.ifc_type, u.name, u.level_name, u.space_name
-                FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
-                    AS u(express_id, global_id, tag, ifc_type, name, level_name, space_name)
-                RETURNING express_id, element_id`,
-                [
-                    ifcFileId,
-                    batch.map((el) => el.express_id),
-                    batch.map((el) => el.global_id),
-                    batch.map((el) => el.tag),
-                    batch.map((el) => el.ifc_type),
-                    batch.map((el) => el.name),
-                    batch.map((el) => el.level_name),
-                    batch.map((el) => el.space_name),
-                ]
-            );
-            for (const row of rows) expressIdToElementId.set(Number(row.express_id), Number(row.element_id));
-        }
-
-        const propKeyToId = new Map<string, number>();
-        for (const def of resultado.properties.definitions) {
-            const { rows } = await client.query<{ property_id: string }>(
-                `INSERT INTO ifc_properties (ifc_file_id, property_set, property_name)
-                VALUES ($1,$2,$3)
-                RETURNING property_id`,
-                [ifcFileId, def.property_set, def.property_name]
-            );
-            propKeyToId.set(`${def.property_set} ${def.property_name}`, Number(rows[0]!.property_id));
-        }
-
-        const valueKeyToId = new Map<string, number>();
-        for (const val of resultado.properties.values) {
-            const propertyId = propKeyToId.get(`${val.property_set} ${val.property_name}`);
-            if (propertyId === undefined) continue;
-            const { rows } = await client.query<{ value_id: string }>(
-                `INSERT INTO ifc_property_values (property_id, value)
-                VALUES ($1,$2)
-                RETURNING value_id`,
-                [propertyId, val.value]
-            );
-            valueKeyToId.set(`${propertyId} ${val.value}`, Number(rows[0]!.value_id));
-        }
-
-        // Resuelve los 3 ids de una para cada relación ANTES de armar los
-        // arrays del batch — mismo criterio "continue si falta algo" que
-        // antes, solo que ahora filtra la lista completa primero en vez
-        // de decidirlo INSERT por INSERT.
-        const relacionesResueltas: { elementId: number; propertyId: number; valueId: number }[] = [];
-        for (const rel of resultado.properties.relations) {
-            const elementId = expressIdToElementId.get(rel.express_id);
-            const propertyId = propKeyToId.get(`${rel.property_set} ${rel.property_name}`);
-            if (elementId === undefined || propertyId === undefined) continue;
-            const valueId = valueKeyToId.get(`${propertyId} ${rel.value}`);
-            if (valueId === undefined) continue;
-            relacionesResueltas.push({ elementId, propertyId, valueId });
-        }
-        for (const batch of chunk(relacionesResueltas, CHUNK_SIZE)) {
-            await client.query(
-                `INSERT INTO ifc_element_property_values (element_id, property_id, value_id)
-                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[])
-                ON CONFLICT DO NOTHING`,
-                [
-                    batch.map((r) => r.elementId),
-                    batch.map((r) => r.propertyId),
-                    batch.map((r) => r.valueId),
-                ]
-            );
-        }
-
-        // Shallow-first (por profundidad del código) para resolver
-        // parent_id vía un mapa code -> partida_id que se va llenando a
-        // medida que se insertan los ancestros.
-        const codeToPartidaId = new Map<string, number>();
-        const partidasPorProfundidad = [...resultado.partidas].sort(
-            (a, b) => a.code.split(".").length - b.code.split(".").length
-        );
-        for (const p of partidasPorProfundidad) {
-            const parentId = p.parent_code ? codeToPartidaId.get(p.parent_code) ?? null : null;
-            const { rows } = await client.query<{ partida_id: string }>(
-                `INSERT INTO metrado_partidas (ifc_file_id, parent_id, code, description, unit, sort_order)
-                VALUES ($1,$2,$3,$4,$5,$6)
-                RETURNING partida_id`,
-                [ifcFileId, parentId, p.code, p.description, p.unit, p.sort_order]
-            );
-            codeToPartidaId.set(p.code, Number(rows[0]!.partida_id));
-        }
-
-        const metradoElementsResueltos: { partidaId: number; elementId: number; me: PipelineMetradoElement }[] = [];
-        for (const me of resultado.metrado_elements) {
-            const partidaId = codeToPartidaId.get(me.partida_code);
-            const elementId = expressIdToElementId.get(me.express_id);
-            if (partidaId === undefined || elementId === undefined) continue;
-            metradoElementsResueltos.push({ partidaId, elementId, me });
-        }
-        for (const batch of chunk(metradoElementsResueltos, CHUNK_SIZE)) {
-            await client.query(
-                `INSERT INTO metrado_elements
-                    (partida_id, element_id, length, run_length, width, height, diameter, quantity, area, volume, weight, origen_metrado)
-                SELECT * FROM UNNEST(
-                    $1::bigint[], $2::bigint[], $3::numeric[], $4::numeric[], $5::numeric[], $6::numeric[],
-                    $7::numeric[], $8::numeric[], $9::numeric[], $10::numeric[], $11::numeric[], $12::varchar[]
-                )`,
-                [
-                    batch.map((r) => r.partidaId),
-                    batch.map((r) => r.elementId),
-                    batch.map((r) => r.me.length),
-                    batch.map((r) => r.me.run_length),
-                    batch.map((r) => r.me.width),
-                    batch.map((r) => r.me.height),
-                    batch.map((r) => r.me.diameter),
-                    batch.map((r) => r.me.quantity),
-                    batch.map((r) => r.me.area),
-                    batch.map((r) => r.me.volume),
-                    batch.map((r) => r.me.weight),
-                    batch.map((r) => r.me.origen_metrado),
-                ]
-            );
-        }
-
-        const totales = calcularTotalesPorPartida(resultado.partidas, resultado.metrado_elements, codeToPartidaId);
-        for (const [partidaId, t] of totales) {
-            await client.query(
-                `INSERT INTO metrado_partida_totals (partida_id, element_count, total)
-                VALUES ($1,$2,$3)`,
-                [partidaId, t.elementCount, t.total]
-            );
-        }
+        const elementMap = await insertarElementos(client, ifcFileId, resultado.elements);
+        await insertarPropiedades(client, ifcFileId, resultado.properties, elementMap);
+        await insertarPartidasYMetrados(client, ifcFileId, resultado, elementMap);
 
         await client.query(
             `UPDATE ifc_files
@@ -468,6 +478,62 @@ const insertarResultado = async (
     }
 };
 
+const insertarSoloPropiedades = async (
+    ifcFileId: number, resultado: PipelineResult, classificationSnapshot: IfcClassificationSnapshot
+): Promise<void> => {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await promoverVersionVigente(client, ifcFileId);
+        await client.query(`DELETE FROM ifc_elements WHERE ifc_file_id = $1`, [ifcFileId]);
+        await client.query(`DELETE FROM ifc_properties WHERE ifc_file_id = $1`, [ifcFileId]);
+        await client.query(`DELETE FROM metrado_partidas WHERE ifc_file_id = $1`, [ifcFileId]);
+
+        const elementMap = await insertarElementos(client, ifcFileId, resultado.elements);
+        await insertarPropiedades(client, ifcFileId, resultado.properties, elementMap);
+        await client.query(
+            `UPDATE ifc_files
+                SET status = 'properties_ready', schema_version = $2, processed_at = NOW(), error_message = NULL,
+                    is_current = true, classification_config_used = $3
+            WHERE ifc_file_id = $1`,
+            [ifcFileId, resultado.schema_version, JSON.stringify(classificationSnapshot)]
+        );
+        await client.query("COMMIT");
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+    } finally {
+        client.release();
+    }
+};
+
+const insertarSoloMetrados = async (
+    ifcFileId: number, resultado: PipelineResult, classificationSnapshot: IfcClassificationSnapshot
+): Promise<void> => {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await promoverVersionVigente(client, ifcFileId);
+        await client.query(`DELETE FROM metrado_partidas WHERE ifc_file_id = $1`, [ifcFileId]);
+
+        const elementMap = await insertarElementos(client, ifcFileId, resultado.elements, true);
+        await insertarPartidasYMetrados(client, ifcFileId, resultado, elementMap);
+        await client.query(
+            `UPDATE ifc_files
+                SET status = 'done', schema_version = $2, processed_at = NOW(), error_message = NULL,
+                    is_current = true, classification_config_used = $3
+            WHERE ifc_file_id = $1`,
+            [ifcFileId, resultado.schema_version, JSON.stringify(classificationSnapshot)]
+        );
+        await client.query("COMMIT");
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+    } finally {
+        client.release();
+    }
+};
+
 /**
  * Dispara el procesamiento de un IFC ya guardado. Se llama
  * fire-and-forget desde ifc-metrados.service.ts — nunca se espera
@@ -475,7 +541,10 @@ const insertarResultado = async (
  * status='error' en ifc_files, no hay a quién devolvérselo por HTTP.
  */
 export const runIfcProcessing = async (
-    ifcFileId: number, filePath: string, classificationSnapshot: IfcClassificationSnapshot
+    ifcFileId: number,
+    filePath: string,
+    classificationSnapshot: IfcClassificationSnapshot,
+    processingMode: IfcProcessingMode = "all"
 ): Promise<void> => {
     if (jobsInFlight.has(ifcFileId)) return; // ya está corriendo — no duplicar
     jobsInFlight.add(ifcFileId);
@@ -506,10 +575,15 @@ export const runIfcProcessing = async (
             const args = [
                 "-m", "processing.ifc.cli",
                 resolvedPath,
-                "--norma", NORMA_JSON_PATH,
                 "--out", tmpOutPath,
                 "--classification-config", tmpConfigPath,
             ];
+            if (processingMode === "properties") {
+                args.push("--properties-only");
+            } else {
+                args.push("--norma", NORMA_JSON_PATH);
+                if (processingMode === "metrados") args.push("--metrados-only");
+            }
 
             await execFileAsync(PYTHON_BIN, args, {
                 cwd: REPO_ROOT,
@@ -541,7 +615,13 @@ export const runIfcProcessing = async (
         }
 
         try {
-            await insertarResultado(ifcFileId, resultado, classificationSnapshot);
+            if (processingMode === "properties") {
+                await insertarSoloPropiedades(ifcFileId, resultado, classificationSnapshot);
+            } else if (processingMode === "metrados") {
+                await insertarSoloMetrados(ifcFileId, resultado, classificationSnapshot);
+            } else {
+                await insertarResultado(ifcFileId, resultado, classificationSnapshot);
+            }
             // Fase 2 de la migración del visor a ThatOpen (ver
             // docs/roadmap/migracion-visor-thatopen-backend.md, B2) —
             // fire-and-forget A PROPÓSITO, igual que el resto del

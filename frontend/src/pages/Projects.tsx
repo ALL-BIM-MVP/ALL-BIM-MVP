@@ -1,3 +1,4 @@
+import { appAlert } from '../context/AppDialogProvider';
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MapPin, Plus, Filter, Search, Eye } from 'lucide-react';
@@ -41,7 +42,7 @@ const ProjectRegistration: React.FC = () => {
       });
       setShowNewProject(false);
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Error al crear el proyecto');
+      appAlert(error instanceof Error ? error.message : 'Error al crear el proyecto');
       throw error; // el modal necesita enterarse para no resetear el form
     }
   };

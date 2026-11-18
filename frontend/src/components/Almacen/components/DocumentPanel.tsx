@@ -1,3 +1,4 @@
+import { appConfirm } from '../../../context/AppDialogProvider';
 import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Loader2, Sparkles, X } from 'lucide-react';
 import { DocumentFileState } from './useDocumentFile';
@@ -38,8 +39,8 @@ const DocumentPanel: React.FC<DocumentPanelProps> = ({ doc, disabled, onRead }) 
     if (dropped) selectFile(dropped);
   };
 
-  const askRead = () => {
-    if (draft && !window.confirm('Ya se leyó este documento. Leerlo de nuevo vuelve a gastar cuota y reemplaza lo que la IA llenó. ¿Continuar?')) return;
+  const askRead = async () => {
+    if (draft && !await appConfirm('Ya se leyó este documento. Leerlo de nuevo vuelve a gastar cuota y reemplaza lo que la IA llenó. ¿Continuar?')) return;
     onRead();
   };
 

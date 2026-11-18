@@ -1,4 +1,5 @@
 // src/pages/AdminUsers.tsx
+import { appConfirm } from '../context/AppDialogProvider';
 import React, { useState } from "react";
 import {
   Users as UsersIcon, ShieldCheck, Eye, Wrench, User, UserCog, RefreshCw, AlertTriangle, Trash2,
@@ -49,7 +50,7 @@ const AdminUsers: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const handleDelete = async (targetId: number, label: string) => {
-    if (!window.confirm(`¿Eliminar a ${label}? Esta acción no se puede deshacer desde acá.`)) return;
+    if (!await appConfirm(`¿Eliminar a ${label}? Esta acción no se puede deshacer desde acá.`)) return;
     setActionError(null);
     setDeletingId(targetId);
     try {
@@ -65,7 +66,7 @@ const AdminUsers: React.FC = () => {
   // porque desactivar corta el acceso de la cuenta de una.
   const handleToggleActive = async (targetId: number, label: string, nextActive: boolean) => {
     const verb = nextActive ? "activar" : "desactivar";
-    if (!window.confirm(`¿${verb.charAt(0).toUpperCase() + verb.slice(1)} a ${label}?`)) return;
+    if (!await appConfirm(`¿${verb.charAt(0).toUpperCase() + verb.slice(1)} a ${label}?`)) return;
     setActionError(null);
     setTogglingId(targetId);
     try {
