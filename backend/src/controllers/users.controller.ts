@@ -13,6 +13,8 @@ import { COMMON_ERRORS } from '../models/errors/common.errors.js';
 import { AUTH_ERRORS } from '../models/errors/auth.errors.js';
 import { USER_ERRORS } from '../models/errors/user.errors.js';
 import { AppError } from '../models/errors/app-error.js';
+import { ConfirmPasswordChangeSchema, RequestPasswordChangeSchema } from '../schemas/password.schema.js';
+import { confirmPasswordChangeService, requestPasswordChangeCodeService } from '../services/password.service.js';
 
 export const registerController = asyncHandler( async (req : Request, res : Response) : Promise<void> => {
     const result = RegisterSchema.safeParse(req.body);
@@ -58,6 +60,26 @@ export const updateMeController = asyncHandler( async (req: Request, res: Respon
 
     const userInfo : UserLayout = await updateMeService(req.user.user_id, body.data);
     res.status(200).json(userInfo);
+});
+
+export const requestPasswordChangeCodeController = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) throw new AppError(AUTH_ERRORS.IDENTITY_NOT_VERIFIED);
+
+    const body = RequestPasswordChangeSchema.safeParse(req.body);
+    if (!body.success) throw new AppError(COMMON_ERRORS.INVALID_REQUEST_DATA);
+
+    await requestPasswordChangeCodeService(req.user.user_id, body.data.current_password);
+    res.status(200).json({ message: "Se envió un código al correo asociado a tu cuenta." });
+});
+
+export const confirmPasswordChangeController = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) throw new AppError(AUTH_ERRORS.IDENTITY_NOT_VERIFIED);
+
+    const body = ConfirmPasswordChangeSchema.safeParse(req.body);
+    if (!body.success) throw new AppError(COMMON_ERRORS.INVALID_REQUEST_DATA);
+
+    await confirmPasswordChangeService(req.user.user_id, body.data);
+    res.status(200).json({ message: "La contraseña se actualizó. Inicia sesión nuevamente." });
 });
 
 export const uploadProfilePictureController = asyncHandler( async (req: Request, res: Response): Promise<void> => {

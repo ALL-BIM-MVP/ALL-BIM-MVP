@@ -33,6 +33,16 @@ export const loginUser = async (credentials: {
 
 };
 
+export const requestPasswordResetCode = async (email: string): Promise<{ message: string }> =>
+  api.post('/api/auth/password-recovery/request', { email });
+
+export const confirmPasswordReset = async (data: {
+  email: string;
+  code: string;
+  new_password: string;
+}): Promise<{ message: string }> =>
+  api.post('/api/auth/password-recovery/confirm', data);
+
 // 1b. Logout — revoca el refresh token del lado del backend (lo marca
 // active=false en la tabla refresh_tokens). Sin esto, cerrar sesión solo
 // borraba el token del localStorage: el refresh token seguía siendo

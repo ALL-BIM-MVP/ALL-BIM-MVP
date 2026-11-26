@@ -2,12 +2,16 @@ import { Router } from 'express';
 import {
     deleteProfilePictureController, deleteSelfController, deleteUserByAdminController,
     getAllUsersController, getMeController, registerController,
+    confirmPasswordChangeController, requestPasswordChangeCodeController,
     setUserActiveController, updateMeController, uploadProfilePictureController,
 } from '../controllers/users.controller.js';
 import { requireAuth, requireRolePrivileges } from '../middlewares/auth.middleware.js';
 import { uploadProfilePicture } from '../middlewares/upload.midleware.js';
 import { ROLES } from '../constants/roles.js';
 import { getMeInvitationsToProjectsController } from '../controllers/project-invitations.controller.js';
+import {
+    passwordRecoveryConfirmRateLimiter, passwordRecoveryRequestRateLimiter,
+} from '../middlewares/rate-limit.middleware.js';
 
 const router = Router();
 
@@ -20,6 +24,8 @@ router.get('/me', requireAuth, getMeController);
 // perfil).
 // ------------------------------------------------------------
 router.patch('/me', requireAuth, updateMeController);
+router.post('/me/password/change/request-code', requireAuth, passwordRecoveryRequestRateLimiter, requestPasswordChangeCodeController);
+router.post('/me/password/change/confirm', requireAuth, passwordRecoveryConfirmRateLimiter, confirmPasswordChangeController);
 router.put('/me/photo', requireAuth, uploadProfilePicture, uploadProfilePictureController);
 router.delete('/me/photo', requireAuth, deleteProfilePictureController);
 // Baja directa, sin estado de suspensión previo (ver

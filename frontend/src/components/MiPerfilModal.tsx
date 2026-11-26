@@ -1,8 +1,12 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Camera, Trash2, Loader2, AlertCircle, Save, ShieldAlert, X as XIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { updateMyProfile, uploadMyPhoto, deleteMyPhoto, deleteMyAccount } from '../services/users.service';
+import {
+  confirmMyPasswordChange, deleteMyAccount, deleteMyPhoto, requestMyPasswordChangeCode,
+  updateMyProfile, uploadMyPhoto,
+} from '../services/users.service';
 import AvatarCropper from './auth/AvatarCropper';
+import { appAlert } from '../context/AppDialogProvider';
 
 interface MiPerfilModalProps {
   isOpen: boolean;
@@ -38,12 +42,40 @@ const MiPerfilModal: React.FC<MiPerfilModalProps> = ({ isOpen, onClose }) => {
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const [passwordChangeStep, setPasswordChangeStep] = useState<'current' | 'code'>('current');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [passwordCode, setPasswordCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((remaining) => remaining - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
   if (!isOpen || !user) return null;
 
   const nameChanged = name !== user.name || lastName !== (user.last_name ?? '');
 
+  const resetPasswordChange = () => {
+    setPasswordChangeStep('current');
+    setCurrentPassword('');
+    setPasswordCode('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setPasswordError(null);
+    setPasswordNotice(null);
+    setResendCooldown(0);
+  };
+
   const handleClose = () => {
-    if (savingProfile || uploadingPhoto || deletingPhoto || deletingAccount) return;
+    if (savingProfile || uploadingPhoto || deletingPhoto || deletingAccount || passwordBusy) return;
+    resetPasswordChange();
     onClose();
   };
 
@@ -122,6 +154,52 @@ const MiPerfilModal: React.FC<MiPerfilModalProps> = ({ isOpen, onClose }) => {
     }
   };
 
+  const handleRequestPasswordCode = async (e?: React.FormEvent<HTMLFormElement>) => {
+    e?.preventDefault();
+    setPasswordBusy(true);
+    setPasswordError(null);
+    setPasswordNotice(null);
+    try {
+      await requestMyPasswordChangeCode(currentPassword);
+      setPasswordChangeStep('code');
+      setPasswordNotice('Se envió un código al correo asociado a tu cuenta. Vence en 10 minutos y tienes hasta 3 intentos.');
+      setResendCooldown(60);
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : 'No se pudo enviar el código.');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const handleConfirmPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      setPasswordError('La nueva contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('Las contraseñas no coinciden.');
+      return;
+    }
+
+    setPasswordBusy(true);
+    setPasswordError(null);
+    try {
+      const result = await confirmMyPasswordChange({
+        code: passwordCode,
+        new_password: newPassword,
+      });
+      resetPasswordChange();
+      appAlert(`${result.message} Por seguridad, se cerrará tu sesión.`);
+      onClose();
+      logout();
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : 'No se pudo actualizar la contraseña.');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-[200] p-6"
@@ -193,6 +271,107 @@ const MiPerfilModal: React.FC<MiPerfilModalProps> = ({ isOpen, onClose }) => {
             </div>
             {photoError && (
               <p className="text-xs text-red-600 mt-3">{photoError}</p>
+            )}
+          </div>
+
+          <div className="border-t border-gray-100 pt-5">
+            <h3 className="text-sm font-bold text-gray-800 mb-1">Seguridad</h3>
+            <p className="text-xs text-gray-500 mb-3">Para cambiar la contraseña se verificará tu contraseña actual y un código enviado al correo.</p>
+
+            {passwordChangeStep === 'current' ? (
+              <form className="space-y-3" onSubmit={handleRequestPasswordCode}>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 mb-1 block">Contraseña actual</label>
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#0056b3] outline-none"
+                  />
+                </div>
+                {passwordError && <p className="text-xs text-red-600" role="alert">{passwordError}</p>}
+                {passwordNotice && <p className="text-xs text-emerald-700" role="status">{passwordNotice}</p>}
+                <button
+                  type="submit"
+                  disabled={!currentPassword || passwordBusy}
+                  className="flex items-center gap-2 px-4 py-2 bg-[#0056b3] text-white rounded-lg text-sm font-semibold hover:bg-[#004494] disabled:opacity-50"
+                >
+                  {passwordBusy && <Loader2 size={15} className="animate-spin" />}
+                  Enviar código
+                </button>
+              </form>
+            ) : (
+              <form className="space-y-3" onSubmit={handleConfirmPasswordChange}>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 mb-1 block">Código de verificación</label>
+                  <input
+                    value={passwordCode}
+                    onChange={(e) => setPasswordCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm tracking-widest focus:ring-2 focus:ring-[#0056b3] outline-none"
+                  />
+                  <p className="mt-1 text-xs text-gray-500">El código vence en 10 minutos. Tienes hasta 3 intentos.</p>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 mb-1 block">Nueva contraseña</label>
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#0056b3] outline-none"
+                  />
+                  <p className="mt-1 text-xs text-gray-500">Usa al menos 8 caracteres.</p>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 mb-1 block">Confirmar nueva contraseña</label>
+                  <input
+                    type="password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#0056b3] outline-none"
+                  />
+                </div>
+                {passwordError && <p className="text-xs text-red-600" role="alert">{passwordError}</p>}
+                {passwordNotice && <p className="text-xs text-emerald-700" role="status">{passwordNotice}</p>}
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={passwordBusy || passwordCode.length !== 6 || newPassword.length < 8 || confirmNewPassword.length < 8}
+                    className="flex items-center gap-2 px-4 py-2 bg-[#0056b3] text-white rounded-lg text-sm font-semibold hover:bg-[#004494] disabled:opacity-50"
+                  >
+                    {passwordBusy && <Loader2 size={15} className="animate-spin" />}
+                    Cambiar contraseña
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRequestPasswordCode()}
+                    disabled={passwordBusy || resendCooldown > 0}
+                    className="text-sm text-[#0056b3] hover:underline disabled:text-gray-400 disabled:no-underline"
+                  >
+                    {resendCooldown > 0 ? `Reenviar en ${resendCooldown} s` : 'Reenviar código'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetPasswordChange}
+                    disabled={passwordBusy}
+                    className="text-sm text-gray-500 hover:underline"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
             )}
           </div>
 

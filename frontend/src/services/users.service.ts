@@ -39,6 +39,15 @@ export const deleteMyPhoto = (): Promise<{ profile_picture_url: null }> =>
 export const deleteMyAccount = (): Promise<{ message: string }> =>
   api.delete('/api/users/me');
 
+export const requestMyPasswordChangeCode = (current_password: string): Promise<{ message: string }> =>
+  api.post('/api/users/me/password/change/request-code', { current_password });
+
+export const confirmMyPasswordChange = (data: {
+  code: string;
+  new_password: string;
+}): Promise<{ message: string }> =>
+  api.post('/api/users/me/password/change/confirm', data);
+
 // Acciones de administrador sobre OTRO usuario — pensadas para usarse
 // desde AdminUsers.tsx (no se integran en este paso, solo se dejan
 // listas para cuando se agreguen los botones ahí).
