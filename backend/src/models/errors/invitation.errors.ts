@@ -10,5 +10,12 @@ export const INVITATION_ERRRORS = {
             message: "La invitación es inválida, expiró o ya fue utilizada." 
         } 
     },
+    INVITATION_EMAIL_DELIVERY_FAILED: {
+        statusCode: 503,
+        response: {
+            code: "INVITATION_EMAIL_DELIVERY_FAILED",
+            message: "No se pudo enviar la invitación. Inténtalo más tarde.",
+        },
+    },
 
 } satisfies Record<string, ErrorFormat>;

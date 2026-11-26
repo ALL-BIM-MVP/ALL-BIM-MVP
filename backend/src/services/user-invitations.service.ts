@@ -38,15 +38,29 @@ export const createInvitationService = async ({role_id, email} : InvitationReque
     const tokenRandom = generateRandomToken();
     const tokenHash = hashToken(tokenRandom);
 
-    await pool.query(
+    const invitation = await pool.query<{ invitation_id: number }>(
         `INSERT INTO user_invitations(email, token_hash, role_id)
-            VALUES ($1, $2, $3)`,
-        [email, tokenHash, role_id]
+            VALUES ($1, $2, $3)
+            RETURNING invitation_id`,
+        [email, tokenHash, role_id],
     );    
+    const invitationId = invitation.rows[0]?.invitation_id;
+    if (invitationId === undefined) {
+        throw new Error("La invitación se insertó sin devolver su identificador.");
+    }
     
     const inviteUrl = `${process.env.DOMAIN_FRONT}/register?token=${tokenRandom}`;
     
-    await sendInvitation(email, inviteUrl, rolName);
+    try {
+        await sendInvitation(email, inviteUrl, rolName);
+    } catch {
+        await pool.query(
+            `DELETE FROM user_invitations
+             WHERE invitation_id = $1 AND used = false`,
+            [invitationId],
+        );
+        throw new AppError(INVITATION_ERRRORS.INVITATION_EMAIL_DELIVERY_FAILED);
+    }
 
     return {
         token : tokenRandom,

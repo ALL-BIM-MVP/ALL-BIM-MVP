@@ -43,7 +43,7 @@ export const sendPasswordVerificationCode = async (
 };
 
 export const sendInvitation = async (recipientEmail : string, inviteUrl : string, rolName : string) => {
-    await getResendClient().emails.send({
+    const { error } = await getResendClient().emails.send({
         from: emailMain,
         to: recipientEmail,
         subject: "Invitación a ALL-BIM",
@@ -85,4 +85,5 @@ export const sendInvitation = async (recipientEmail : string, inviteUrl : string
             </div>
         `,
     });
+    if (error) throw new Error("Resend no pudo enviar la invitación.");
 };  
