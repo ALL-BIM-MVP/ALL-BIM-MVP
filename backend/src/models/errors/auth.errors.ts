@@ -22,6 +22,13 @@ export const AUTH_ERRORS = {
             message: "Demasiados intentos de inicio de sesión. Probá de nuevo en unos minutos."
         }
     },
+    TOO_MANY_PASSWORD_CODE_ATTEMPTS: {
+        statusCode: 429,
+        response: {
+            code: "AUTH_TOO_MANY_PASSWORD_CODE_ATTEMPTS",
+            message: "Se realizaron demasiadas solicitudes. Inténtalo más tarde."
+        }
+    },
 
     ACCESS_TOKEN_MISSING: {
         statusCode: 401,
@@ -98,6 +105,38 @@ export const AUTH_ERRORS = {
         response: {
             code: "USER_INVITATION_USED",
             message: "La invitación ya fue utilizada."
+        }
+    },
+
+    PASSWORD_CURRENT_INVALID: {
+        statusCode: 401,
+        response: {
+            code: "AUTH_PASSWORD_CURRENT_INVALID",
+            message: "La contraseña actual no es correcta."
+        }
+    },
+
+    PASSWORD_CODE_INVALID: {
+        statusCode: 400,
+        response: {
+            code: "AUTH_PASSWORD_CODE_INVALID",
+            message: "El código no es válido, venció o alcanzó el límite de intentos."
+        }
+    },
+
+    PASSWORD_CODE_RATE_LIMITED: {
+        statusCode: 429,
+        response: {
+            code: "AUTH_PASSWORD_CODE_RATE_LIMITED",
+            message: "Espera un minuto antes de solicitar otro código."
+        }
+    },
+
+    PASSWORD_CODE_DELIVERY_FAILED: {
+        statusCode: 503,
+        response: {
+            code: "AUTH_PASSWORD_CODE_DELIVERY_FAILED",
+            message: "No se pudo enviar el código. Inténtalo más tarde."
         }
     }
 

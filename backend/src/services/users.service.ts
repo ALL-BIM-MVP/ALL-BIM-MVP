@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import type { ProfilePictureInfo, UserLayout, UserResponse } from "../models/users.models.js";
 import { toProfilePictureUrl } from "../models/users.models.js";
 import type { RegisterRequest } from "../schemas/auth.schema.js";
+import { NewPasswordSchema } from "../schemas/auth.schema.js";
 import type { GetUsersQuery, SetUserActiveRequest, UpdateMeRequest, UserIdParam } from "../schemas/users.schema.js";
 import { hashToken } from "../utils/hashing.js";
 import type { AuthPayload, AuthResponse, DecodedToken } from "../models/auth.models.js";
@@ -41,6 +42,10 @@ export const ensureBootstrapAdminService = async () : Promise<void> => {
 
     const { rows } = await pool.query(`SELECT 1 FROM users LIMIT 1`);
     if (rows.length > 0) return; // ya hay al menos un usuario, no es una instalación nueva
+
+    if (!NewPasswordSchema.safeParse(password).success) {
+        throw new Error("BOOTSTRAP_ADMIN_PASSWORD debe tener al menos 8 caracteres.");
+    }
 
     const passwordHash = await bcrypt.hash(password, 10);
     await pool.query(

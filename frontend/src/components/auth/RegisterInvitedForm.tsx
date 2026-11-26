@@ -98,7 +98,7 @@ export default function RegisterInvitedForm({ invitationData, token }: RegisterI
               autoComplete="new-password"
               className="w-full bg-white border border-gray-300 p-2 text-sm focus:outline-none focus:border-[#0056b3] transition-colors rounded-lg pr-10"
               required
-              minLength={6}
+              minLength={8}
             />
             <button
               type="button"
@@ -108,6 +108,7 @@ export default function RegisterInvitedForm({ invitationData, token }: RegisterI
               {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
             </button>
           </div>
+          <p className="mt-1 text-xs text-gray-500">Usa al menos 8 caracteres.</p>
         </div>
 
         <div>
@@ -122,7 +123,7 @@ export default function RegisterInvitedForm({ invitationData, token }: RegisterI
               onChange={handleChange}
               className="w-full bg-white border border-gray-300 p-2 text-sm focus:outline-none focus:border-[#0056b3] transition-colors rounded-lg pr-10"
               required
-              minLength={6}
+              minLength={8}
             />
             <button
               type="button"

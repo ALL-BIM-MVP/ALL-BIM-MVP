@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { PASSWORD_CODE_TTL_MINUTES } from "../constants/password.js";
 
 const emailMain = process.env.RESEND_EMAIL as string;
 
@@ -15,6 +16,30 @@ let resendClient: Resend | null = null;
 const getResendClient = (): Resend => {
     if (!resendClient) resendClient = new Resend(process.env.RESEND_API_KEY);
     return resendClient;
+};
+
+export const sendPasswordVerificationCode = async (
+    recipientEmail: string,
+    code: string,
+    purpose: "password_reset" | "password_change",
+): Promise<void> => {
+    const isReset = purpose === "password_reset";
+    const { error } = await getResendClient().emails.send({
+        from: emailMain,
+        to: recipientEmail,
+        subject: isReset ? "Código para recuperar tu contraseña de ALL-BIM" : "Código para cambiar tu contraseña de ALL-BIM",
+        html: `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 10px;">
+                <h1 style="color: #0056b3; text-align: center;">ALL-BIM</h1>
+                <h2 style="color: #333; text-align: center;">${isReset ? "Recuperación de contraseña" : "Confirmación de cambio de contraseña"}</h2>
+                <p style="color: #555; text-align: center;">Ingresa este código en la aplicación:</p>
+                <p style="color: #0056b3; font-size: 32px; font-weight: bold; letter-spacing: 8px; text-align: center;">${code}</p>
+                <p style="color: #666; text-align: center;">El código vence en ${PASSWORD_CODE_TTL_MINUTES} minutos y solo puede utilizarse una vez.</p>
+                <p style="color: #888; font-size: 13px; text-align: center;">Si no solicitaste esta operación, ignora este correo. No compartas el código con nadie.</p>
+            </div>
+        `,
+    });
+    if (error) throw new Error("Resend no pudo enviar el código de verificación.");
 };
 
 export const sendInvitation = async (recipientEmail : string, inviteUrl : string, rolName : string) => {

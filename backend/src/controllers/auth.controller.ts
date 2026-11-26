@@ -7,6 +7,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { COMMON_ERRORS } from '../models/errors/common.errors.js';
 import { AUTH_ERRORS } from '../models/errors/auth.errors.js';
 import { AppError } from '../models/errors/app-error.js';
+import { ConfirmPasswordResetSchema, RequestPasswordResetSchema } from '../schemas/password.schema.js';
+import { confirmPasswordResetService, requestPasswordResetCodeService } from '../services/password.service.js';
 
 export const loginController = asyncHandler( async (req : Request, res : Response) : Promise<void> => {
     const result = LoginSchema.safeParse(req.body);
@@ -41,5 +43,23 @@ export const logoutController = asyncHandler( async (req: Request, res: Response
     await logoutService(refresh_token);
         
     res.status(200).json({ message: "Sesión cerrada correctamente." });
+});
+
+export const requestPasswordResetController = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const body = RequestPasswordResetSchema.safeParse(req.body);
+    if (!body.success) throw new AppError(COMMON_ERRORS.INVALID_REQUEST_DATA);
+
+    await requestPasswordResetCodeService(body.data.email);
+    res.status(200).json({
+        message: "Si el correo está asociado a una cuenta, recibirás un código de recuperación.",
+    });
+});
+
+export const confirmPasswordResetController = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const body = ConfirmPasswordResetSchema.safeParse(req.body);
+    if (!body.success) throw new AppError(COMMON_ERRORS.INVALID_REQUEST_DATA);
+
+    await confirmPasswordResetService(body.data);
+    res.status(200).json({ message: "La contraseña se actualizó. Inicia sesión nuevamente." });
 });
 

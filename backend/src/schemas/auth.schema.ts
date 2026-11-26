@@ -13,12 +13,14 @@ export const InvitationSchema = z.object({
 });
 export type InvitationRequest = z.infer<typeof InvitationSchema>;
 
+export const NewPasswordSchema = z.string().min(8, "La contraseña debe tener al menos 8 caracteres.");
+
 export const RegisterSchema = z.object({
     name: z.string(),
     // Opcional a propósito: se agrega el campo (ver users.last_name)
     // sin volver el registro más restrictivo de lo que ya era.
     last_name: z.string().min(1).optional(),
-    password: z.string(),
+    password: NewPasswordSchema,
     token : z.uuid(),
 });
 
