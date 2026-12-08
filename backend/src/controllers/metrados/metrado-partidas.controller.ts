@@ -3,7 +3,7 @@ import { AUTH_ERRORS } from "../../models/errors/auth.errors.js";
 import { COMMON_ERRORS } from "../../models/errors/common.errors.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import {
-    ElementMetradoParamSchema, IfcFileIdParamSchema, PartidaElementsBodySchema, PartidaIdParamSchema
+    ElementMetradoParamSchema, ElementMetradoQuerySchema, IfcFileIdParamSchema, PartidaElementsBodySchema, PartidaIdParamSchema
 } from "../../schemas/metrados/ifc-metrados.schema.js";
 import {
     getElementMetradoService, getPartidaElementsService, getPartidasTreeService
@@ -67,7 +67,12 @@ export const getElementMetradoController = asyncHandler (
             throw new AppError(COMMON_ERRORS.INVALID_ID_PARAM);
         }
 
-        const result : ElementMetradoResult = await getElementMetradoService(req.user, params.data);
+        const query = ElementMetradoQuerySchema.safeParse(req.query);
+        if (!query.success) {
+            throw new AppError(COMMON_ERRORS.INVALID_REQUEST_DATA);
+        }
+
+        const result : ElementMetradoResult = await getElementMetradoService(req.user, params.data, query.data.globalId);
 
         res.status(200).json(result);
 });

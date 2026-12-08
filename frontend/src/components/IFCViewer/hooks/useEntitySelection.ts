@@ -1,16 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { SelectedEntity } from '../types';
 import type { IfcWorkerClient } from '../workers/ifcWorkerClient';
-
-function getDisciplineFromType(typeName: string): string {
-  const t = typeName.toUpperCase();
-  if (t.includes('BEAM') || t.includes('COLUMN') || t.includes('SLAB') || t.includes('FOOTING') || t.includes('PILE') || t.includes('REBAR') || t.includes('STRUCTURAL') || t.includes('RAMP')) return 'Estructuras';
-  if (t.includes('PIPE') || t.includes('SANITARY') || t.includes('FLOWSEGMENT') || t.includes('VALVE') || t.includes('FLOWTERMINAL')) return 'Sanitarias';
-  if (t.includes('CABLE') || t.includes('ELECTRIC') || t.includes('OUTLET') || t.includes('LIGHT') || t.includes('SWITCHING')) return 'Eléctricas';
-  if (t.includes('DUCT') || t.includes('AIRTERMINAL') || t.includes('FAN') || t.includes('CHILLER') || t.includes('BOILER')) return 'Mecánicas';
-  if (t.includes('WALL') || t.includes('DOOR') || t.includes('WINDOW') || t.includes('ROOF') || t.includes('STAIR') || t.includes('RAILING') || t.includes('COVERING') || t.includes('FURNISHING') || t.includes('CURTAIN')) return 'Arquitectura';
-  return 'General';
-}
+import { getDisciplineFromType } from '../utils/ifcDiscipline';
 
 interface ScreenPos { x: number; y: number; }
 
@@ -184,9 +175,9 @@ export function useEntitySelection(
 
     if (/^\d+$/.test(input)) {
       const expressId = parseInt(input, 10);
-      const exists = await client.checkLineExists(expressId);
-      if (!exists) return false;
-      await selectEntityById(expressId);
+      const renderIds = await client.resolveElementIds([expressId]);
+      if (renderIds.length === 0) return false;
+      await selectEntityById(renderIds[0]);
       return true;
     }
    

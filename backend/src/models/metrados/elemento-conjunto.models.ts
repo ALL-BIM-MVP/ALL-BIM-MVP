@@ -16,7 +16,7 @@ export type ElementoConjuntoBuiltinField = "file_name" | "global_id" | "tag" | "
 export const ELEMENTO_CONJUNTO_BUILTIN_LABELS: Record<ElementoConjuntoBuiltinField, string> = {
     file_name: "Archivo",
     global_id: "GUID",
-    tag: "Tag",
+    tag: "ID elemento",
     partida_code: "Código de partida",
 };
 
@@ -45,7 +45,7 @@ export interface ElementoConjuntoConfigFull extends ElementoConjuntoConfigRow {
 // especialidades distintas.
 export interface AvailableElementoConjuntoFields {
     builtin: { builtin_field: ElementoConjuntoBuiltinField; label: string }[];
-    ifc_properties: { property_set: string; property_name: string }[];
+    ifc_properties: { property_set: string | null; property_name: string }[];
 }
 
 // Etiqueta legible de un campo — para el catálogo, para eco en la

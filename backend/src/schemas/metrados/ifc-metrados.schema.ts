@@ -70,6 +70,12 @@ export const ElementMetradoParamSchema = IfcFileIdParamSchema.extend({
 
 export type ElementMetradoParam = z.infer<typeof ElementMetradoParamSchema>;
 
+export const ElementMetradoQuerySchema = z.object({
+    globalId: z.string().trim().min(1).optional(),
+});
+
+export type ElementMetradoQuery = z.infer<typeof ElementMetradoQuerySchema>;
+
 export const GROUP_BY_FIELDS = ["level_name", "space_name", "tag"] as const;
 export type GroupByField = (typeof GROUP_BY_FIELDS)[number];
 

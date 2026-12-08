@@ -45,7 +45,16 @@ class OrbitCameraController {
   private syncFromSpherical() {
     const offset = new THREE.Vector3().setFromSpherical(this.spherical);
     this.camera.position.copy(this.target).add(offset);
-    this.camera.up.copy(UP);
+
+    // En los polos la dirección de visión es paralela a UP. `lookAt()` no
+    // puede resolver un roll único en esa posición y puede conservar el giro
+    // de la vista anterior; por eso ARRIBA/ABAJO dejaban el modelo inclinado.
+    // Fijamos un eje horizontal estable cuando la cámara está prácticamente
+    // sobre el eje Y y mantenemos UP para el resto de órbitas.
+    const horizontalDistance = Math.hypot(offset.x, offset.z);
+    const isPolar = horizontalDistance <= Math.max(offset.length() * 0.001, 1e-6);
+    if (isPolar) this.camera.up.set(0, 0, offset.y >= 0 ? -1 : 1);
+    else this.camera.up.copy(UP);
     this.camera.lookAt(this.target);
     // this.camera.matrix/matrixWorld normalmente recién se recalculan
     // durante el traversal de renderer.render() — hasta hace poco,
@@ -168,6 +177,18 @@ class OrbitCameraController {
       left: new THREE.Vector3(-1, 0, 0),
       top: new THREE.Vector3(0, 1, 0),
       bottom: new THREE.Vector3(0, -1, 0),
+      'top-front': new THREE.Vector3(0, 1, 1),
+      'top-back': new THREE.Vector3(0, 1, -1),
+      'top-right': new THREE.Vector3(1, 1, 0),
+      'top-left': new THREE.Vector3(-1, 1, 0),
+      'bottom-front': new THREE.Vector3(0, -1, 1),
+      'bottom-back': new THREE.Vector3(0, -1, -1),
+      'bottom-right': new THREE.Vector3(1, -1, 0),
+      'bottom-left': new THREE.Vector3(-1, -1, 0),
+      'front-right': new THREE.Vector3(1, 0, 1),
+      'front-left': new THREE.Vector3(-1, 0, 1),
+      'back-right': new THREE.Vector3(1, 0, -1),
+      'back-left': new THREE.Vector3(-1, 0, -1),
       'top-front-right': new THREE.Vector3(1, 1, 1),
       'top-front-left': new THREE.Vector3(-1, 1, 1),
       'top-back-right': new THREE.Vector3(1, 1, -1),
@@ -178,7 +199,6 @@ class OrbitCameraController {
       'bottom-back-left': new THREE.Vector3(-1, -1, -1),
     };
     const endSpherical = new THREE.Spherical().setFromVector3(dirByPreset[preset].clone().multiplyScalar(radius));
-    if (preset === 'top' || preset === 'bottom') endSpherical.phi += 0.0001;
 
     this.animStart = { target: this.target.clone(), spherical: this.spherical.clone() };
     this.animEnd = { target: center, spherical: endSpherical };
@@ -255,6 +275,22 @@ class OrbitCameraController {
   }
 
   getDistance() { return this.spherical.radius; }
+
+  // Orientación del ViewCube en coordenadas CSS. La convención coincide con
+  // la cámara orbital: X representa la elevación (arriba/abajo) y Y el giro
+  // azimutal. Mantenerla derivada del estado esférico evita que el cubo se
+  // desincronice durante una órbita manual o una vista preset animada.
+  getViewCubeRotation() {
+    const elevation = Math.PI / 2 - this.spherical.phi;
+    return {
+      // En los polos el cubo debe quedar completamente de frente a la cara
+      // ARRIBA/ABAJO; -85/85 dejaba la cara todavía inclinada visualmente.
+      x: THREE.MathUtils.clamp(-THREE.MathUtils.radToDeg(elevation), -90, 90),
+      // CSS y Three.js miran el eje Z desde lados opuestos. Invertir este
+      // signo hacía que al pulsar DER el cubo terminara mostrando IZQ.
+      y: THREE.MathUtils.radToDeg(this.spherical.theta),
+    };
+  }
 
   // Reposiciona el target sin animación y sin tocar radius/theta/phi —
   // usado por la compensación exacta del panel (applyPanelCompensation),
@@ -525,6 +561,18 @@ export class ThreeSceneController {
 
   setIsolatedEntities(ids: Set<number> | null) { this.isolatedIds = ids; this.applyVisibilityFlags(); }
   getHiddenIds() { return this.hiddenIds; }
+
+  hasRenderableElements(ids: number[]) {
+    return ids.some((id) => (this.idToLocation.get(id)?.length ?? 0) > 0);
+  }
+
+  // Fuente de verdad para la visibilidad: en un federado puede haber
+  // elementos renderizados que no hayan quedado incluidos en un grupo de
+  // tipo. El aislamiento debe atenuar también esos elementos, no dejarlos
+  // opacos por depender únicamente de typeGroups.
+  getRenderableIds() {
+    return Array.from(this.idToLocation.keys());
+  }
 
   private isHitOnHiddenVertex(mesh: THREE.Mesh, faceIndex: number): boolean {
     const geom = mesh.geometry;

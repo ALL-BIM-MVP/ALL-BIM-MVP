@@ -23,18 +23,153 @@ import MetradosTable from './Templates/MetradosTable';
 
 interface PartidasTreeProps {
   ifcFileId: string;
+  ifcFileIds?: string[];
   currentUserId?: number;
-  onSelectAllInViewer?: (expressIds: number[], globalIds?: (string | null)[]) => void;
-  onSelectGroupInViewer?: (expressIds: number[], globalIds?: (string | null)[]) => void;
+  onSelectAllInViewer?: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    sourceFileIds?: (string | null)[],
+  ) => void;
+  onSelectGroupInViewer?: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    options?: { focus?: boolean; showPopup?: boolean },
+    sourceFileIds?: (string | null)[],
+  ) => void;
   onClearSelectionInViewer?: () => void;
  
-  focusPartida?: { partida_id: number; code: string; description: string; unit: string | null; expressId: number } | null;
+  focusPartida?: { partida_id: number; code: string; description: string; unit: string | null; expressId: number; source_file_id?: string } | null;
   onFocusPartidaHandled?: () => void;
 }
 
 function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
   return value.toLocaleString('es-PE', { maximumFractionDigits: 4 });
+}
+
+function sumNullable(values: Array<number | null | undefined>): number | null {
+  const present = values.filter((value): value is number => value !== null && value !== undefined && Number.isFinite(value));
+  return present.length > 0 ? present.reduce((sum, value) => sum + value, 0) : null;
+}
+
+function sourceRefsForNode(node: PartidaNode, fallbackFileId: string) {
+  return node.source_partidas && node.source_partidas.length > 0
+    ? node.source_partidas
+    : [{ source_file_id: node.source_file_id ?? fallbackFileId, partida_id: node.partida_id }];
+}
+
+function mergePartidaDetails(details: PartidaDetail[]): PartidaDetail {
+  const groupsByKey = new Map<string, PartidaGroup>();
+  const resolvedByKey = new Map<string, PartidaDetail['resolved_properties'][number]>();
+
+  for (const detail of details) {
+    for (const property of detail.resolved_properties ?? []) {
+      resolvedByKey.set(property.key, property);
+    }
+    for (const group of detail.groups ?? []) {
+      const key = `${group.level_name}\u0000${group.space_name}\u0000${group.tag}`;
+      const existing = groupsByKey.get(key);
+      if (!existing) {
+        groupsByKey.set(key, { ...group, elements: [...group.elements] });
+        continue;
+      }
+      existing.element_count += group.element_count;
+      existing.length += group.length;
+      existing.run_length += group.run_length;
+      existing.width += group.width;
+      existing.height += group.height;
+      existing.quantity += group.quantity;
+      existing.area += group.area;
+      existing.volume += group.volume;
+      existing.weight += group.weight;
+      existing.sub_total += group.sub_total;
+      existing.elements = [...existing.elements, ...group.elements];
+      existing.properties = { ...existing.properties, ...group.properties };
+    }
+  }
+
+  return {
+    partida_id: details[0]?.partida_id ?? 0,
+    unit: details[0]?.unit ?? '',
+    total: sumNullable(details.map((detail) => detail.total)) ?? 0,
+    resolved_properties: [...resolvedByKey.values()],
+    groups: [...groupsByKey.values()],
+  };
+}
+
+async function loadMergedPartidaDetails(
+  node: PartidaNode,
+  fallbackFileId: string,
+  options?: Parameters<typeof getPartidaElements>[2],
+): Promise<PartidaDetail> {
+  const sources = sourceRefsForNode(node, fallbackFileId);
+  const results = await Promise.allSettled(
+    sources.map((source) =>
+      getPartidaElements(source.source_file_id, source.partida_id, options)
+    )
+  );
+  const details = results
+    .map((result, index) => {
+      if (result.status !== 'fulfilled') return null;
+      const sourceFileId = sources[index]?.source_file_id;
+      return {
+        ...result.value,
+        groups: result.value.groups.map((group) => ({
+          ...group,
+          elements: group.elements.map((element) => ({ ...element, source_file_id: sourceFileId })),
+        })),
+      };
+    })
+    .filter((detail): detail is PartidaDetail => detail !== null);
+  if (details.length === 0) {
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    throw rejected?.reason ?? new Error('No se pudo cargar el detalle de la partida.');
+  }
+  return mergePartidaDetails(details);
+}
+
+function mergePartidaTrees(trees: PartidaNode[][]): PartidaNode[] {
+  let nextUiId = -1;
+
+  const mergeLevel = (nodes: PartidaNode[]): PartidaNode[] => {
+    const buckets = new Map<string, PartidaNode[]>();
+    for (const node of nodes) {
+      const key = node.code?.trim() || `${node.description}\u0000${node.unit ?? ''}`;
+      const bucket = buckets.get(key) ?? [];
+      bucket.push(node);
+      buckets.set(key, bucket);
+    }
+
+    return [...buckets.values()]
+      .sort((a, b) => (a[0].sort_order ?? 0) - (b[0].sort_order ?? 0))
+      .map((bucket) => {
+        const first = bucket[0];
+        const sourcePartidas = bucket.flatMap((node) => sourceRefsForNode(node, node.source_file_id ?? ''))
+          .filter((ref, index, refs) => refs.findIndex((candidate) =>
+            candidate.source_file_id === ref.source_file_id && candidate.partida_id === ref.partida_id
+          ) === index);
+        return {
+          ...first,
+          partida_id: nextUiId--,
+          source_partidas: sourcePartidas,
+          element_count: bucket.reduce((sum, node) => sum + (node.element_count ?? 0), 0),
+          total: sumNullable(bucket.map((node) => node.total)),
+          children: mergeLevel(bucket.flatMap((node) => node.children ?? [])),
+        };
+      });
+  };
+
+  return mergeLevel(trees.flat());
+}
+
+function findPartidaByCode(nodes: PartidaNode[] | null, code: string): PartidaNode | null {
+  if (!nodes) return null;
+  for (const node of nodes) {
+    if (node.code === code) return node;
+    const child = findPartidaByCode(node.children ?? [], code);
+    if (child) return child;
+  }
+  return null;
 }
 
 // Pantalla de detalle: reemplaza el árbol al hacer click en una partida hoja.
@@ -44,8 +179,17 @@ const PartidaDetailScreen: React.FC<{
   currentUserId: number;
   onBack: () => void;
 
-  onSelectGroupInViewer?: (expressIds: number[], globalIds?: (string | null)[]) => void;
-  onSelectAllInViewer?: (expressIds: number[], globalIds?: (string | null)[]) => void;
+  onSelectGroupInViewer?: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    options?: { focus?: boolean; showPopup?: boolean },
+    sourceFileIds?: (string | null)[],
+  ) => void;
+  onSelectAllInViewer?: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    sourceFileIds?: (string | null)[],
+  ) => void;
   onClearSelectionInViewer?: () => void;
  
   focusExpressId?: number | null;
@@ -155,7 +299,8 @@ const PartidaDetailScreen: React.FC<{
     } else {
       const expressIds = detail.groups.flatMap((g) => g.elements.map((el) => Number(el.express_id)));
       const globalIds = detail.groups.flatMap((g) => g.elements.map((el) => el.global_id));
-      onSelectAllInViewer(expressIds, globalIds);
+      const sourceFileIds = detail.groups.flatMap((g) => g.elements.map((el) => el.source_file_id ?? null));
+      onSelectAllInViewer(expressIds, globalIds, sourceFileIds);
       setPartidaIsolated(true);
     }
     onClearSelectionInViewer?.();
@@ -166,18 +311,21 @@ const PartidaDetailScreen: React.FC<{
   const handleToggleSelectGroup = useCallback(
     (group: PartidaGroup, index: number) => {
       if (selectedGroupIndex === index) {
+        // La selección de una fila también aísla el grupo en el visor. Al
+        // deseleccionarla hay que quitar ese aislamiento, igual que en el
+        // flujo de un IFC individual.
+        onSelectAllInViewer?.([]);
         onClearSelectionInViewer?.();
         setSelectedGroupIndex(null);
       } else if (onSelectGroupInViewer) {
-        if (detail && onSelectAllInViewer) {
-          const allIds = detail.groups.flatMap((g) => g.elements.map((el) => Number(el.express_id)));
-          const allGlobalIds = detail.groups.flatMap((g) => g.elements.map((el) => el.global_id));
-          onSelectAllInViewer(allIds, allGlobalIds);
-          setPartidaIsolated(true);
-        }
+        // Seleccionar una fila debe afectar únicamente a ese grupo. Antes
+        // se aislaba toda la partida antes de resaltar la fila, por lo que
+        // una escalera compartía la vista con los demás elementos. El grupo
+        // de la fila ya se expande internamente a sus hijos en el visor.
         const expressIds = group.elements.map((el) => Number(el.express_id));
         const globalIds = group.elements.map((el) => el.global_id);
-        onSelectGroupInViewer(expressIds, globalIds);
+        const sourceFileIds = group.elements.map((el) => el.source_file_id ?? null);
+        onSelectGroupInViewer(expressIds, globalIds, { focus: true, showPopup: true }, sourceFileIds);
         setSelectedGroupIndex(index);
       }
     },
@@ -194,20 +342,35 @@ const PartidaDetailScreen: React.FC<{
     document.getElementById(`metrado-row-${index}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [detail, focusExpressId]);
 
+  // La pantalla de detalle puede montarse antes de que termine la consulta de
+  // elementos. Reaplicar aquí evita que el primer aislamiento se pierda en
+  // una vista federada mientras el panel todavía está cargando.
+  useEffect(() => {
+    if (!detail || !partidaIsolated || (!onSelectGroupInViewer && !onSelectAllInViewer)) return;
+    const expressIds = detail.groups.flatMap((g) => g.elements.map((el) => Number(el.express_id)));
+    const globalIds = detail.groups.flatMap((g) => g.elements.map((el) => el.global_id));
+    const sourceFileIds = detail.groups.flatMap((g) => g.elements.map((el) => el.source_file_id ?? null));
+    if (expressIds.length === 0) return;
+    if (onSelectGroupInViewer) {
+      onSelectGroupInViewer(expressIds, globalIds, { focus: true, showPopup: false }, sourceFileIds);
+    } else {
+      onSelectAllInViewer?.(expressIds, globalIds, sourceFileIds);
+    }
+  }, [detail, partidaIsolated, onSelectAllInViewer, onSelectGroupInViewer]);
+
   const loadDetail = useCallback(
     (sets: TemplateSet[]) => {
       setLoading(true);
       setError(null);
 
       const columns = templateColumnsToPartidaRequest(sets);
-      getPartidaElements(ifcFileId, node.partida_id, {
-        columns: columns.length > 0 ? columns : undefined,
-      })
-        .then((d) => setDetail(d))
+      const options = { columns: columns.length > 0 ? columns : undefined };
+      loadMergedPartidaDetails(node, ifcFileId, options)
+        .then((details) => setDetail(details))
         .catch((err: any) => setError(err.message || 'Error al cargar el detalle de la partida.'))
         .finally(() => setLoading(false));
     },
-    [ifcFileId, node.partida_id]
+    [ifcFileId, node]
   );
 
   const propertyColumnsSignature = JSON.stringify(templateColumnsToPartidaRequest(effectiveSets));
@@ -217,7 +380,7 @@ const PartidaDetailScreen: React.FC<{
     if (!activeTemplate) return;
     loadDetail(effectiveSets);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.partida_id, activeTemplate?.template_id, loadingActive, propertyColumnsSignature]);
+  }, [node, activeTemplate?.template_id, loadingActive, propertyColumnsSignature]);
 
   return (
     <div className="flex flex-col h-full relative">
@@ -244,7 +407,7 @@ const PartidaDetailScreen: React.FC<{
             </div>
             {detail && (
               <p className="text-[9px] text-gray-500 leading-tight truncate">
-                {detail.groups.length} grupo(s) · total {formatNumber(detail.total)} {node.unit}
+                {sourceRefsForNode(node, ifcFileId).length} IFC · {detail.groups.length} grupo(s) · total {formatNumber(detail.total)} {node.unit}
               </p>
             )}
           </div>
@@ -389,14 +552,12 @@ const PartidaTableRow: React.FC<{
   node: PartidaNode;
   depth: number;
   onSelectLeaf: (node: PartidaNode) => void;
-  isolatingPartidaId: number | null;
   expandedIds: Set<number>;
   onToggleExpand: (partidaId: number) => void;
   lastSelectedPartidaId: number | null;
-}> = ({ node, depth, onSelectLeaf, isolatingPartidaId, expandedIds, onToggleExpand, lastSelectedPartidaId }) => {
+}> = ({ node, depth, onSelectLeaf, expandedIds, onToggleExpand, lastSelectedPartidaId }) => {
   const isLeaf = node.unit !== null;
   const hasChildren = node.children && node.children.length > 0;
-  const isIsolating = isolatingPartidaId === node.partida_id;
   const expanded = expandedIds.has(node.partida_id);
   const isLastSelected = isLeaf && lastSelectedPartidaId === node.partida_id;
 
@@ -418,7 +579,7 @@ const PartidaTableRow: React.FC<{
         <td className="px-2.5 py-2 align-top border-r border-b border-gray-200" style={{ paddingLeft: 12 + depth * 18 }}>
           <button
             onClick={handleClick}
-            title={isLeaf ? 'Ver tabla y aislar en el visor 3D' : undefined}
+            title={isLeaf ? 'Ver tabla de metrados; mantener visible el modelo 3D' : undefined}
             className="inline-flex items-center gap-2 text-left cursor-pointer"
           >
             <span className="w-3.5 flex-shrink-0 text-gray-400">
@@ -426,9 +587,7 @@ const PartidaTableRow: React.FC<{
                 expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />
               ) : null}
             </span>
-            {isIsolating ? (
-              <Loader2 size={14} className="text-[#0056b3] flex-shrink-0 animate-spin" />
-            ) : isLeaf ? (
+            {isLeaf ? (
               <Ruler size={14} className="text-[#0056b3] flex-shrink-0" />
             ) : expanded ? (
               <FolderOpen size={14} className="text-amber-500 flex-shrink-0" />
@@ -460,7 +619,6 @@ const PartidaTableRow: React.FC<{
               node={child}
               depth={depth + 1}
               onSelectLeaf={onSelectLeaf}
-              isolatingPartidaId={isolatingPartidaId}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
               lastSelectedPartidaId={lastSelectedPartidaId}
@@ -475,6 +633,7 @@ const PartidaTableRow: React.FC<{
 // Componente principal: alterna entre árbol y pantalla de detalle.
 const PartidasTree: React.FC<PartidasTreeProps> = ({
   ifcFileId,
+  ifcFileIds,
   currentUserId = -1,
   onSelectAllInViewer,
   onSelectGroupInViewer,
@@ -482,11 +641,12 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
   focusPartida,
   onFocusPartidaHandled,
 }) => {
+  const sourceFileIds = ifcFileIds && ifcFileIds.length > 0 ? ifcFileIds : [ifcFileId];
+  const sourceFileIdsKey = sourceFileIds.join('|');
   const [tree, setTree] = useState<PartidaNode[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<PartidaNode | null>(null);
-  const [isolatingPartidaId, setIsolatingPartidaId] = useState<number | null>(null);
 
 
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
@@ -507,30 +667,42 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
  
   useEffect(() => {
     if (!focusPartida) return;
-    setSelectedNode({
-      partida_id: focusPartida.partida_id,
-      parent_id: null,
-      code: focusPartida.code,
-      description: focusPartida.description,
-      unit: focusPartida.unit,
-      sort_order: 0,
-      element_count: 0,
-      total: null,
-      children: [],
-    });
+    if (loading) return;
+    const mergedNode = findPartidaByCode(tree, focusPartida.code);
+    setSelectedNode(mergedNode ?? {
+        partida_id: focusPartida.partida_id,
+        parent_id: null,
+        code: focusPartida.code,
+        description: focusPartida.description,
+        unit: focusPartida.unit,
+        source_file_id: focusPartida.source_file_id,
+        sort_order: 0,
+        element_count: 0,
+        total: null,
+        children: [],
+      });
     setLastSelectedPartidaId(focusPartida.partida_id);
     setFocusExpressId(focusPartida.expressId);
     onFocusPartidaHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusPartida]);
+  }, [focusPartida, loading, tree]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    getPartidasTree(ifcFileId)
-      .then((data) => {
+    Promise.all(sourceFileIds.map(async (sourceFileId) => {
+      const data = await getPartidasTree(sourceFileId);
+      const annotate = (nodes: PartidaNode[]): PartidaNode[] => nodes.map((node) => ({
+        ...node,
+        source_file_id: sourceFileId,
+        children: annotate(node.children ?? []),
+      }));
+      return annotate(data);
+    }))
+      .then((trees) => {
         if (!cancelled) {
+          const data = mergePartidaTrees(trees);
           setTree(data);
           setExpandedIds(new Set(data.map((n) => n.partida_id)));
         }
@@ -544,31 +716,35 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ifcFileId]);
+  }, [sourceFileIdsKey]);
 
   const isolatePartidaInViewer = useCallback(
     async (node: PartidaNode) => {
-      if (!onSelectAllInViewer) return;
+      if (!onSelectGroupInViewer && !onSelectAllInViewer) return;
       onClearSelectionInViewer?.();
       setIsolatingPartidaId(node.partida_id);
       try {
-        const detail = await getPartidaElements(ifcFileId, node.partida_id);
+        const detail = await loadMergedPartidaDetails(node, ifcFileId);
         const expressIds = detail.groups.flatMap((g) => g.elements.map((el) => Number(el.express_id)));
-        // global_id: paralelo a expressIds — lo necesita el visor
-        // cuando el modelo cargó por Fragments, donde express_id no
-        // identifica nada (numeración propia de Fragments, sin
-        // relación con el IFC original) — ahí sí se puede traducir
-        // GUID -> localId real (ver useFragmentsEntityVisibility.ts).
         const globalIds = detail.groups.flatMap((g) => g.elements.map((el) => el.global_id));
-
-        onSelectAllInViewer(expressIds, globalIds);
+        const sourceFileIds = detail.groups.flatMap((g) => g.elements.map((el) => el.source_file_id ?? null));
+        // Abrir una partida desde el resumen debe usar exactamente la misma
+        // selección coloreada que una fila del detalle. El aislamiento se
+        // conserva, pero la partida también queda resaltada en cian.
+        if (onSelectGroupInViewer) {
+          onSelectGroupInViewer(expressIds, globalIds, { focus: true, showPopup: false }, sourceFileIds);
+        } else {
+          onSelectAllInViewer?.(expressIds, globalIds, sourceFileIds);
+        }
+        setPartidaIsolated(expressIds.length > 0);
       } catch (err: any) {
+        setPartidaIsolated(false);
         alert(err.message || 'No se pudieron cargar los elementos de esta partida.');
       } finally {
         setIsolatingPartidaId(null);
       }
     },
-    [ifcFileId, onSelectAllInViewer]
+    [ifcFileId, onClearSelectionInViewer, onSelectAllInViewer, onSelectGroupInViewer]
   );
 
   const handleSelectLeaf = useCallback(
@@ -576,7 +752,10 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
       setSelectedNode(node);
       setLastSelectedPartidaId(node.partida_id);
       setFocusExpressId(null); // entrando por el árbol, ningún elemento puntual que señalar
-      isolatePartidaInViewer(node);
+      // Mantener el comportamiento esperado: abrir la partida también
+      // filtra sus elementos en el visor. El hook del visor valida que la
+      // lista resuelta tenga geometría antes de ocultar el resto.
+      void isolatePartidaInViewer(node);
     },
     [isolatePartidaInViewer]
   );
@@ -588,7 +767,7 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
   if (selectedNode) {
     return (
       <PartidaDetailScreen
-        ifcFileId={ifcFileId}
+        ifcFileId={selectedNode.source_file_id ?? ifcFileId}
         node={selectedNode}
         currentUserId={currentUserId}
         onBack={handleBack}
@@ -646,7 +825,6 @@ const PartidasTree: React.FC<PartidasTreeProps> = ({
                 node={node}
                 depth={0}
                 onSelectLeaf={handleSelectLeaf}
-                isolatingPartidaId={isolatingPartidaId}
                 expandedIds={expandedIds}
                 onToggleExpand={toggleExpand}
                 lastSelectedPartidaId={lastSelectedPartidaId}

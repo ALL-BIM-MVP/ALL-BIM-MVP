@@ -138,9 +138,10 @@ const ArchivosTab: React.FC<ArchivosTabProps> = ({ projectId, currentUserId, isP
   const [thumbErrorIds, setThumbErrorIds] = useState<Set<string>>(new Set());
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const lightboxBlobUrlRef = useRef<string | null>(null);
-  // Fase 3 — default ON (solo vigentes), igual que en el modal de
-  // Visor3DTab.tsx, para no mostrar tombstones viejos de entrada.
-  const [onlyCurrentVersions, setOnlyCurrentVersions] = useState(true);
+  // El historial de versiones es relevante para el seguimiento de obra,
+  // por eso Archivos muestra todas las versiones desde el inicio. El usuario
+  // puede activar el filtro para quedarse solo con la versión vigente.
+  const [onlyCurrentVersions, setOnlyCurrentVersions] = useState(false);
 
   const markThumbError = useCallback((fileId: string) => {
     setThumbErrorIds((prev) => {

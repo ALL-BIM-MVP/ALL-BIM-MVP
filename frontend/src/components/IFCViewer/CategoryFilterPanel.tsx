@@ -1,21 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { X as XIcon, Layers, Building2 } from 'lucide-react';
-import type { TypeGroup, LevelGroup } from './types';
+import { X as XIcon, Layers, Building2, Settings2, Check } from 'lucide-react';
+
+export interface GroupingOption {
+  key: string;
+  label: string;
+}
+
+export interface FilterGroup {
+  value: string;
+  label: string;
+  ids: number[];
+}
 
 interface CategoryFilterPanelProps {
   isOpen: boolean;
   onClose: () => void;
-  typeGroups: TypeGroup[];
-  selectedTypes: Set<string>;
-  toggleSelectType: (type: string) => void;
-  clearSelectedTypes: () => void;
-  levelGroups: LevelGroup[];
-  selectedLevels: Set<string>;
-  toggleSelectLevel: (level: string) => void;
-  clearSelectedLevels: () => void;
+  groupingKey: string;
+  groupingOptions: GroupingOption[];
+  onGroupingChange: (key: string) => void;
+  groups: FilterGroup[];
+  selectedValues: Set<string>;
+  onToggleValue: (value: string) => void;
+  onClearSelection: () => void;
 }
-
-type FilterMode = 'categorias' | 'niveles';
 
 
 export function formatTypeName(type: string): string {
@@ -39,100 +46,114 @@ function sortLevelLabel(a: string, b: string): number {
 }
 
 const CategoryFilterPanel: React.FC<CategoryFilterPanelProps> = ({
-  isOpen, onClose,
-  typeGroups, selectedTypes, toggleSelectType, clearSelectedTypes,
-  levelGroups, selectedLevels, toggleSelectLevel, clearSelectedLevels,
+  isOpen,
+  onClose,
+  groupingKey,
+  groupingOptions,
+  onGroupingChange,
+  groups,
+  selectedValues,
+  onToggleValue,
+  onClearSelection,
 }) => {
-  const [mode, setMode] = useState<FilterMode>('categorias');
-
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const activeOption = groupingOptions.find((option) => option.key === groupingKey)
+    ?? groupingOptions[0];
+  const isLevel = groupingKey === 'level';
+  const isCategory = groupingKey === 'category';
   const sortedGroups = useMemo(
-    () =>
-      [...typeGroups]
-        .map((g) => ({ ...g, label: formatTypeName(g.type) }))
-        .sort((a, b) => a.label.localeCompare(b.label)),
-    [typeGroups]
-  );
-
-  // Misma lógica que sortedGroups (typeGroups) — acá el "type" ya ES el
-  // nombre del nivel (ver classifyLevels en ifcWorker.ts), no hace falta
-  // reformatearlo como IFCWALL -> "Wall".
-  const sortedLevels = useMemo(
-    () =>
-      [...levelGroups]
-        .map((g) => ({ ...g, label: g.type }))
-        .sort((a, b) => sortLevelLabel(a.label, b.label)),
-    [levelGroups]
+    () => [...groups].sort((a, b) => {
+      if (isLevel) return sortLevelLabel(a.label, b.label);
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
+    }),
+    [groups, isLevel]
   );
 
   if (!isOpen) return null;
-
-  const isCategorias = mode === 'categorias';
-  const activeGroups = isCategorias ? sortedGroups : sortedLevels;
-  const activeSelected = isCategorias ? selectedTypes : selectedLevels;
-  const activeToggle = isCategorias ? toggleSelectType : toggleSelectLevel;
-  const activeClear = isCategorias ? clearSelectedTypes : clearSelectedLevels;
 
   return (
     <div className="bg-white border border-gray-200 rounded-xl shadow-2xl w-[min(14rem,90cqw)] max-h-[440px] flex flex-col overflow-hidden">
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 flex-shrink-0">
         <div className="flex items-center gap-2">
-          {isCategorias ? <Layers size={15} className="text-gray-500" /> : <Building2 size={15} className="text-gray-500" />}
-          <p className="text-sm font-semibold text-gray-800">{isCategorias ? 'Categorías' : 'Niveles'}</p>
+          {isLevel ? <Building2 size={15} className="text-gray-500" /> : <Layers size={15} className="text-gray-500" />}
+          <p className="text-sm font-semibold text-gray-800">{activeOption?.label ?? 'Agrupación'}</p>
         </div>
-        <button onClick={onClose} className="text-gray-400 hover:text-gray-700">
-          <XIcon size={16} />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setSettingsOpen((open) => !open)}
+            className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors ${
+              settingsOpen ? 'bg-blue-50 text-[#0056b3]' : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700'
+            }`}
+            title="Configurar agrupación"
+            aria-label="Configurar agrupación"
+            aria-expanded={settingsOpen}
+          >
+            <Settings2 size={15} />
+          </button>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-700" aria-label="Cerrar filtros">
+            <XIcon size={16} />
+          </button>
+        </div>
       </div>
 
-      <div className="flex items-center gap-1 px-3 pt-2.5 pb-2 border-b border-gray-100 flex-shrink-0">
-        <button
-          onClick={() => setMode('categorias')}
-          className={`flex-1 text-[11px] font-semibold py-1.5 rounded-lg transition-colors ${
-            isCategorias ? 'bg-[#0056b3] text-white' : 'bg-gray-50 text-gray-500 hover:bg-gray-100'
-          }`}
-        >
-          Categorías
-        </button>
-        <button
-          onClick={() => setMode('niveles')}
-          className={`flex-1 text-[11px] font-semibold py-1.5 rounded-lg transition-colors ${
-            !isCategorias ? 'bg-[#0056b3] text-white' : 'bg-gray-50 text-gray-500 hover:bg-gray-100'
-          }`}
-        >
-          Por nivel
-        </button>
-      </div>
+      {settingsOpen && (
+        <div className="px-3 py-2.5 border-b border-gray-100 flex-shrink-0 bg-gray-50/70">
+          <p className="px-1 mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+            Agrupar por
+          </p>
+          <div className="max-h-44 overflow-y-auto space-y-0.5">
+            {groupingOptions.map((option) => {
+              const selected = option.key === groupingKey;
+              return (
+                <button
+                  key={option.key}
+                  onClick={() => {
+                    onGroupingChange(option.key);
+                    setSettingsOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-[11px] transition-colors ${
+                    selected ? 'bg-blue-50 text-[#0056b3] font-semibold' : 'text-gray-600 hover:bg-white'
+                  }`}
+                >
+                  <span className="truncate">{option.label}</span>
+                  {selected && <Check size={13} className="flex-shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="px-4 py-2 border-b border-gray-100 flex-shrink-0">
         <button
-          onClick={activeClear}
-          disabled={activeSelected.size === 0}
+          onClick={onClearSelection}
+          disabled={selectedValues.size === 0}
           className={`flex items-center gap-1.5 pl-2.5 pr-2 py-1 rounded-full text-[11px] font-medium transition-colors ${
-            activeSelected.size > 0
+            selectedValues.size > 0
               ? 'bg-blue-50 text-[#0056b3] hover:bg-blue-100 cursor-pointer'
               : 'bg-transparent text-gray-300 cursor-default'
           }`}
         >
-          <span>Filtro activo{activeSelected.size > 0 ? ` (${activeSelected.size})` : ''}</span>
-          {activeSelected.size > 0 && <XIcon size={12} />}
+          <span>Filtro activo{selectedValues.size > 0 ? ` (${selectedValues.size})` : ''}</span>
+          {selectedValues.size > 0 && <XIcon size={12} />}
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {activeGroups.length === 0 && (
+        {sortedGroups.length === 0 && (
           <p className="text-xs text-gray-400 text-center py-6">
-            {isCategorias ? 'Sin categorías' : 'Sin niveles detectados'}
+            {isCategory ? 'Sin categorías' : isLevel ? 'Sin niveles detectados' : 'Sin valores detectados'}
           </p>
         )}
-        {activeGroups.map((g) => (
+        {sortedGroups.map((g) => (
           <label
-            key={g.type}
+            key={g.value}
             className="flex items-center gap-2.5 px-4 py-2 border-b border-gray-50 hover:bg-gray-50 cursor-pointer select-none"
           >
             <input
               type="checkbox"
-              checked={activeSelected.has(g.type)}
-              onChange={() => activeToggle(g.type)}
+              checked={selectedValues.has(g.value)}
+              onChange={() => onToggleValue(g.value)}
               className="w-4 h-4 flex-shrink-0 rounded border-gray-300 text-[#0056b3] accent-[#0056b3]"
             />
             <span className="text-xs text-gray-700 truncate">{g.label}</span>

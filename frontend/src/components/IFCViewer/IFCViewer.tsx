@@ -1,17 +1,21 @@
-import React, { forwardRef, useImperativeHandle, useState, useEffect, useCallback, useRef } from 'react';
-import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2, ClipboardList } from 'lucide-react';
+import React, { forwardRef, useImperativeHandle, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { AlertCircle, Footprints, Camera, Moon, Sun, Ruler, X as XIcon, Diamond, Triangle, Square, Circle, Scissors, EyeOff, Eye, Focus, Crosshair, Paintbrush, Layers, Download, FolderOpen, RefreshCw, Table2, ClipboardList, ShieldCheck, Search } from 'lucide-react';
 import { useIfcModel } from './hooks/useIfcModel';
 import { crossLabelPos } from './hooks/useCrossTool';
 import { ViewPreset } from './types';
 import PropertiesPanel from "./PropertiesPanel/PropertiesPanel";
 import ViewCube3D from './Viewcube3d';
-import CategoryFilterPanel from './CategoryFilterPanel';
+import CategoryFilterPanel, { formatTypeName } from './CategoryFilterPanel';
+import type { FilterGroup, GroupingOption } from './CategoryFilterPanel';
+import { getModelDisciplineFromType, MODEL_DISCIPLINE_LABELS } from './utils/ifcDiscipline';
 import { projectService } from '../../services/project.service';
 import type { IfcDocumentVersion } from '../../services/ifcfiles.service';
 
 interface IFCViewerProps {
   fileBuffer: ArrayBuffer | null;
   fileBuffers?: ArrayBuffer[];
+  /** IFC de origen de cada buffer cuando el visor está federado. */
+  sourceFileIds?: string[];
   preserveIfcCoordinates?: boolean;
 
   fragmentsBuffer?: ArrayBuffer | null;
@@ -25,12 +29,14 @@ interface IFCViewerProps {
 
   isActive?: boolean;
 
-  onViewElementInMetrados?: (expressId: number) => void;
+  onViewElementInMetrados?: (expressId: number, globalId?: string) => void;
 
   fileName?: string;
   versionHistory?: IfcDocumentVersion[];
   metradosOpen?: boolean;
   onToggleMetrados?: () => void;
+  onOpenVerification?: () => void;
+  verificationOpen?: boolean;
   enableMultiSelection?: boolean;
   onSelectionChange?: (globalIds: string[]) => void;
   onReadyChange?: (ready: boolean) => void;
@@ -43,11 +49,16 @@ export interface IFCViewerHandle {
   // Fragments (ver usingFragmentsSelection más abajo), para traducir
   // GUID -> localId real antes de aislar. El camino viejo (web-ifc)
   // sigue funcionando igual que siempre con expressIds, lo ignora.
-  isolateElementsByIds: (expressIds: number[], globalIds?: (string | null)[]) => void;
+  isolateElementsByIds: (
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    sourceFileIds?: (string | null)[],
+  ) => void;
   selectGroupInViewer: (
     expressIds: number[],
     globalIds?: (string | null)[],
     options?: { focus?: boolean; showPopup?: boolean },
+    sourceFileIds?: (string | null)[],
   ) => void;
   clearIsolation: () => void;
   clearSelection: () => void; 
@@ -174,9 +185,18 @@ const PAINT_COLORS = ['#ff3b30', '#34c759', '#0056b3', '#ffcc00', '#ffffff'];
 // desestructuración crea un arreglo nuevo en cada render y reinicia el
 // useEffect de useModelLoader mientras Fragments todavía está cargando.
 const EMPTY_FILE_BUFFERS: ArrayBuffer[] = [];
+const EMPTY_SOURCE_FILE_IDS: string[] = [];
+
+const normalizeParameterName = (value: string) => value
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .trim()
+  .toLowerCase()
+  .replace(/\s+/g, ' ');
 const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
   fileBuffer,
   fileBuffers = EMPTY_FILE_BUFFERS,
+  sourceFileIds = EMPTY_SOURCE_FILE_IDS,
   preserveIfcCoordinates = false,
   fragmentsBuffer = null,
   projectId,
@@ -190,6 +210,8 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
   versionHistory = [],
   metradosOpen = false,
   onToggleMetrados,
+  onOpenVerification,
+  verificationOpen = false,
   enableMultiSelection = false,
   onSelectionChange,
   onReadyChange,
@@ -203,6 +225,8 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
     debugInfo,
     ready,
     setPresetView,
+    orbitFromViewCube,
+    getViewCubeRotation,
     isWalkMode,
     toggleWalkMode,
     takeScreenshot,
@@ -308,6 +332,9 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
     clearFragmentsAll,
     isolationPaused,
     toggleIsolationPause,
+    webIfcIsolationActive,
+    webIfcIsolationPaused,
+    toggleWebIfcIsolationPause,
 
     hiddenTypes,
     hiddenElementIds,
@@ -328,20 +355,23 @@ const IFCViewer = forwardRef<IFCViewerHandle, IFCViewerProps>(({
     selectFragmentsByIdOrGuid,
     isolateFragmentsElementsByIds,
     selectFragmentsGroupInViewer,
+    getSelectedFragmentsLocalIds,
 } = useIfcModel(fileBuffer, viewCubeRightOffset, isActive, fragmentsBuffer, {
   enableMultiSelection,
   onSelectionChange,
   fileBuffers,
+  sourceFileIds,
   preserveIfcCoordinates,
 });
 
 useEffect(() => {
   onReadyChange?.(ready);
 }, [onReadyChange, ready]);
-  // Mismo criterio que usingFragmentsFilter más abajo (categorías/
-  // niveles) — si el camino viejo no detectó nada, es porque el
-  // archivo cargó por Fragments.
-  const usingFragmentsSelection = typeGroups.length === 0 && fragmentsTypeGroups.length > 0;
+  // Fragments es el modelo visible cuando ya terminó de cargar. Aunque el
+  // respaldo web-ifc también haya construido sus grupos, la selección debe
+  // entrar por Fragments; sus localIds no necesariamente coinciden con los
+  // expressIds crudos del IFC que devuelve el backend.
+  const usingFragmentsSelection = Boolean(fragmentsBuffer) && fragmentsTypeGroups.length > 0;
   // Cambiar esto remonta PropertiesPanel (key más abajo), reiniciando su
   // búsqueda/query — clickear una partida/grupo desde fuera del visor
   // no debería dejar la búsqueda general con lo último que se escribió.
@@ -355,19 +385,26 @@ useEffect(() => {
     selectEntityById: (expressId: number) => selectEntityById(expressId),
     selectByIdOrGuid: (value: string) =>
       usingFragmentsSelection ? selectFragmentsByIdOrGuid(value) : selectByIdOrGuid(value),
-    isolateElementsByIds: (expressIds: number[], globalIds?: (string | null)[]) => {
+    isolateElementsByIds: (
+      expressIds: number[],
+      globalIds?: (string | null)[],
+      sourceIds?: (string | null)[],
+    ) => {
       setSearchResetKey((k) => k + 1);
-      return usingFragmentsSelection ? isolateFragmentsElementsByIds(expressIds, globalIds) : isolateElementsByIds(expressIds);
+      return usingFragmentsSelection
+        ? isolateFragmentsElementsByIds(expressIds, globalIds)
+        : isolateElementsByIds(expressIds, globalIds, sourceIds);
     },
     selectGroupInViewer: (
       expressIds: number[],
       globalIds?: (string | null)[],
       options?: { focus?: boolean; showPopup?: boolean },
+      sourceIds?: (string | null)[],
     ) => {
       setSearchResetKey((k) => k + 1);
       return usingFragmentsSelection
         ? selectFragmentsGroupInViewer(expressIds, globalIds, options)
-        : selectGroupInViewer(expressIds, options);
+        : selectGroupInViewer(expressIds, globalIds, options, sourceIds);
     },
     clearIsolation: () => clearIsolation(),
     clearSelection: () => clearViewerSelection(),
@@ -391,13 +428,26 @@ useEffect(() => {
   const handleIsolateActiveEntity = useCallback(() => {
     if (!activeEntity) return;
     if (selectedEntity) isolateElementById(activeEntity.expressId);
-    else isolateFragmentsElementById(activeEntity.expressId);
-  }, [activeEntity, selectedEntity, isolateElementById, isolateFragmentsElementById]);
+    else {
+      // Una escalera puede estar formada por varios hijos. El click directo
+      // deja todos resaltados; el botón Aislar debe conservar ese grupo.
+      const selectedIds = getSelectedFragmentsLocalIds();
+      if (selectedIds.length > 1) isolateFragmentsElementsByIds(selectedIds);
+      else isolateFragmentsElementById(activeEntity.expressId);
+    }
+  }, [
+    activeEntity,
+    selectedEntity,
+    isolateElementById,
+    isolateFragmentsElementById,
+    isolateFragmentsElementsByIds,
+    getSelectedFragmentsLocalIds,
+  ]);
 
   
   const handleViewElementInMetrados = useCallback(() => {
     if (!activeEntity) return;
-    onViewElementInMetrados?.(activeEntity.expressId);
+    onViewElementInMetrados?.(activeEntity.expressId, activeEntity.globalId);
   }, [activeEntity, onViewElementInMetrados]);
 
   const isActiveEntityIsolated = selectedEntity
@@ -446,6 +496,99 @@ useEffect(() => {
   const displaySelectedLevels = usingFragmentsFilter ? fragmentsSelectedLevels : selectedLevels;
   const handleToggleSelectLevel = usingFragmentsFilter ? toggleFragmentsSelectLevel : toggleSelectLevel;
   const handleClearSelectedLevels = usingFragmentsFilter ? clearFragmentsSelectedLevels : clearSelectedLevels;
+
+  const [groupingKey, setGroupingKey] = useState('category');
+  const [selectedParameterValues, setSelectedParameterValues] = useState<Set<string>>(new Set());
+  const [selectedModelValues, setSelectedModelValues] = useState<Set<string>>(new Set());
+
+  const groupingOptions = useMemo<GroupingOption[]>(() => {
+    const options: GroupingOption[] = [
+      { key: 'category', label: 'Categoría' },
+      { key: 'level', label: 'Nivel' },
+    ];
+    const seen = new Set<string>();
+    for (const entry of paramIndex) {
+      const label = entry.paramName?.trim();
+      const normalized = label ? normalizeParameterName(label) : '';
+      // Name and Tag create almost one group per element and are already
+      // useful in the properties/search panel, so keep this selector focused
+      // on shared classification parameters such as Bloque or Disciplina.
+      if (!normalized || normalized === 'name' || normalized === 'tag' || seen.has(normalized)) continue;
+      seen.add(normalized);
+      options.push({ key: `parameter:${normalized}`, label });
+    }
+    return options;
+  }, [paramIndex]);
+
+  const selectedGroupingOption = groupingOptions.find((option) => option.key === groupingKey)
+    ?? groupingOptions[0];
+
+  const parameterGroups = useMemo<FilterGroup[]>(() => {
+    if (!groupingKey.startsWith('parameter:')) return [];
+    const parameterName = selectedGroupingOption?.label;
+    if (!parameterName) return [];
+
+    const grouped = new Map<string, Set<number>>();
+    for (const entry of paramIndex) {
+      if (normalizeParameterName(entry.paramName) !== normalizeParameterName(parameterName)) continue;
+      // Este selector representa únicamente valores que existen en el IFC
+      // para el parámetro elegido. No inventamos una opción para elementos
+      // que no tienen el parámetro, ni mezclamos categorías/niveles del modelo.
+      const value = entry.paramValue?.trim();
+      if (!value) continue;
+      const ids = grouped.get(value) ?? new Set<number>();
+      ids.add(entry.expressId);
+      grouped.set(value, ids);
+    }
+
+    return [...grouped.entries()]
+      .map(([value, ids]) => ({ value, label: value, ids: [...ids] }))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
+  }, [displayLevelGroups, displayTypeGroups, groupingKey, paramIndex, selectedGroupingOption?.label]);
+
+  const modelGroups = useMemo<FilterGroup[]>(() => {
+    const idsByDiscipline = new Map<string, Set<number>>();
+    const allIds = new Set<number>();
+    for (const group of displayTypeGroups) {
+      group.ids.forEach((id) => allIds.add(id));
+      const discipline = getModelDisciplineFromType(group.type);
+      const ids = idsByDiscipline.get(discipline) ?? new Set<number>();
+      group.ids.forEach((id) => ids.add(id));
+      idsByDiscipline.set(discipline, ids);
+    }
+    // Federado is the explicit "show everything" choice. It must not be
+    // limited to unknown IFC categories; it represents the complete model
+    // across all specialties.
+    idsByDiscipline.set('Federado', allIds);
+    return MODEL_DISCIPLINE_LABELS.map((label) => ({
+      value: label,
+      label,
+      ids: [...(idsByDiscipline.get(label) ?? new Set<number>())],
+    }));
+  }, [displayTypeGroups]);
+
+  const activeFilterGroups = useMemo<FilterGroup[]>(() => {
+    if (groupingKey === 'category') {
+      return displayTypeGroups
+        .map((group) => ({ value: group.type, label: formatTypeName(group.type), ids: group.ids }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+    }
+    if (groupingKey === 'level') {
+      return displayLevelGroups
+        .map((group) => ({ value: group.type, label: group.type, ids: group.ids }))
+        .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
+    }
+    if (groupingKey === 'models') return modelGroups;
+    return parameterGroups;
+  }, [displayLevelGroups, displayTypeGroups, groupingKey, modelGroups, parameterGroups]);
+
+  const activeSelectedValues = groupingKey === 'category'
+    ? displaySelectedTypes
+    : groupingKey === 'level'
+      ? displaySelectedLevels
+      : groupingKey === 'models'
+        ? selectedModelValues
+        : selectedParameterValues;
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [propertiesPanelPinned, setPropertiesPanelPinned] = useState(false);
@@ -571,6 +714,9 @@ useEffect(() => {
     isolatedType !== null ||
     (isolatedElementIds !== null && isolatedElementIds.size > 0) ||
     selectedTypes.size > 0 ||
+    selectedLevels.size > 0 ||
+    selectedParameterValues.size > 0 ||
+    selectedModelValues.size > 0 ||
     hiddenElementIds.size > 0 ||
     hiddenTypes.size > 0 ||
     isolatedFragmentsElementId !== null ||
@@ -586,10 +732,82 @@ useEffect(() => {
     fragmentsSelectedTypes.size > 0 ||
     fragmentsSelectedLevels.size > 0;
 
-  const handleClearAllIsolation = useCallback(() => {
+  const hasAnyDimming = hasAnyFragmentsDimming || (!usingFragmentsFilter && webIfcIsolationActive);
+  const activeIsolationPaused = usingFragmentsFilter ? isolationPaused : webIfcIsolationPaused;
+  const toggleActiveIsolationPause = usingFragmentsFilter
+    ? toggleIsolationPause
+    : toggleWebIfcIsolationPause;
+
+  const clearAllVisibility = useCallback(() => {
     clearAll();
     clearFragmentsAll();
   }, [clearAll, clearFragmentsAll]);
+
+  const handleClearAllIsolation = useCallback(() => {
+    clearAllVisibility();
+    setSelectedParameterValues(new Set());
+    setSelectedModelValues(new Set());
+  }, [clearAllVisibility]);
+
+  const handleGroupingChange = useCallback((nextKey: string) => {
+    clearAllVisibility();
+    setGroupingKey(nextKey);
+    setSelectedParameterValues(new Set());
+    setSelectedModelValues(new Set());
+  }, [clearAllVisibility]);
+
+  const handleToggleFilterValue = useCallback((value: string) => {
+    if (groupingKey === 'category') {
+      handleToggleSelectType(value);
+      return;
+    }
+    if (groupingKey === 'level') {
+      handleToggleSelectLevel(value);
+      return;
+    }
+
+    const isModels = groupingKey === 'models';
+    const currentValues = isModels ? selectedModelValues : selectedParameterValues;
+    const next = new Set(currentValues);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+
+    if (isModels) setSelectedModelValues(next);
+    else setSelectedParameterValues(next);
+    clearAllVisibility();
+    if (next.size === 0) return;
+
+    const ids = new Set<number>();
+    for (const group of activeFilterGroups) {
+      if (next.has(group.value)) group.ids.forEach((id) => ids.add(id));
+    }
+    const selectedIds = [...ids];
+    if (usingFragmentsFilter) void isolateFragmentsElementsByIds(selectedIds);
+    else isolateElementsByIds(selectedIds);
+  }, [
+    activeFilterGroups,
+    groupingKey,
+    clearAllVisibility,
+    handleToggleSelectLevel,
+    handleToggleSelectType,
+    isolateElementsByIds,
+    isolateFragmentsElementsByIds,
+    selectedParameterValues,
+    selectedModelValues,
+    usingFragmentsFilter,
+  ]);
+
+  const handleClearFilterSelection = useCallback(() => {
+    if (groupingKey === 'category') {
+      handleClearSelectedTypes();
+      return;
+    }
+    if (groupingKey === 'level') {
+      handleClearSelectedLevels();
+      return;
+    }
+    handleClearAllIsolation();
+  }, [groupingKey, handleClearAllIsolation, handleClearSelectedLevels, handleClearSelectedTypes]);
 
   return (
     <div className="flex h-full min-w-0 w-full">
@@ -600,7 +818,10 @@ useEffect(() => {
       >
         {ready && (
           <>
-            <ViewCube3D onSelect={setPresetView} 
+            <ViewCube3D
+            onSelect={setPresetView}
+            onOrbit={orbitFromViewCube}
+            getCameraRotation={getViewCubeRotation}
             anchorRef={containerRef} 
             rightOffset={viewCubeRightOffset} 
             visible={viewCubeVisible}
@@ -694,6 +915,20 @@ useEffect(() => {
                 </button>
               )}
 
+              {onOpenVerification && (
+                <button
+                  onClick={onOpenVerification}
+                  className={`w-5 h-5 @2xs:w-6 @2xs:h-6 @xs:w-7 @xs:h-7 @sm:w-9 @sm:h-9 flex items-center justify-center rounded-lg transition-colors ${
+                    verificationOpen ? 'bg-[#0056b3] text-white' : 'bg-black/70 hover:bg-black/90 text-white'
+                  }`}
+                  title="Verificación de elementos"
+                  aria-label="Verificación de elementos"
+                  aria-pressed={verificationOpen}
+                >
+                  <ShieldCheck size={16} />
+                </button>
+              )}
+
               <button
                 onClick={toggleBackground}
                 className="w-5 h-5 @2xs:w-6 @2xs:h-6 @xs:w-7 @xs:h-7 @sm:w-9 @sm:h-9 flex items-center justify-center rounded-lg bg-black/70 hover:bg-black/90 text-white transition-colors"
@@ -753,21 +988,21 @@ useEffect(() => {
                 <Camera size={16} />
               </button>
 
-              {hasAnyFragmentsDimming && (
+              {hasAnyDimming && (
                 <button
-                  onClick={toggleIsolationPause}
+                  onClick={toggleActiveIsolationPause}
                   className={`flex flex-col items-center justify-center gap-0.5 px-1.5 h-9 rounded-lg bg-white shadow transition-colors ${
-                    isolationPaused ? 'text-[#0056b3]' : 'text-gray-600 hover:text-[#0056b3]'
+                    activeIsolationPaused ? 'text-[#0056b3]' : 'text-gray-600 hover:text-[#0056b3]'
                   }`}
                   title={
-                    isolationPaused
+                    activeIsolationPaused
                       ? 'Mostrar de nuevo lo atenuado (mismo aislamiento de antes)'
                       : 'Ocultar del todo lo atenuado (sin perder qué está aislado)'
                   }
                 >
-                  {isolationPaused ? <EyeOff size={14} /> : <Eye size={14} />}
+                  {activeIsolationPaused ? <EyeOff size={14} /> : <Eye size={14} />}
                   <span className="text-[9px] font-medium leading-none">
-                    {isolationPaused ? 'Mostrar' : 'Ocultar'}
+                    {activeIsolationPaused ? 'Mostrar' : 'Ocultar'}
                   </span>
                 </button>
               )}
@@ -814,16 +1049,16 @@ useEffect(() => {
     style={{ left: `${viewerLeftOffset + 8}px` }}
   >
     <CategoryFilterPanel
+      key={groupingKey}
       isOpen={categoryPanelOpen}
       onClose={() => setCategoryPanelOpen(false)}
-      typeGroups={displayTypeGroups}
-      selectedTypes={displaySelectedTypes}
-      toggleSelectType={handleToggleSelectType}
-      clearSelectedTypes={handleClearSelectedTypes}
-      levelGroups={displayLevelGroups}
-      selectedLevels={displaySelectedLevels}
-      toggleSelectLevel={handleToggleSelectLevel}
-      clearSelectedLevels={handleClearSelectedLevels}
+      groupingKey={groupingKey}
+      groupingOptions={groupingOptions}
+      onGroupingChange={handleGroupingChange}
+      groups={activeFilterGroups}
+      selectedValues={activeSelectedValues}
+      onToggleValue={handleToggleFilterValue}
+      onClearSelection={handleClearFilterSelection}
     />
   </div>
 )}

@@ -42,8 +42,83 @@
 # (obtener_dimensiones), porque Revit no tiene un IfcQuantity análogo a
 # "ancho"/"alto", solo Length/Area/Volume/Count/Weight.
 
+import ifcopenshell.util.element
+
 from .config import DENSIDAD_ACERO_KG_M3
 from .extraction import calcular_metrados, peso_nominal_kg_por_metro
+
+
+_PALABRAS_ACERO = (
+    "ACERO", "STEEL", "HSS", "ASTM A500", "A500", "CARBON STEEL",
+    "STAINLESS STEEL", "INOX", "METAL STRUCTURAL",
+)
+
+
+def _textos_material(el):
+    """Devuelve los nombres de material IFC disponibles en el elemento."""
+    textos = []
+    try:
+        material = ifcopenshell.util.element.get_material(el)
+    except Exception:
+        material = None
+
+    def recorrer(valor):
+        if valor is None:
+            return
+        if isinstance(valor, (list, tuple, set)):
+            for item in valor:
+                recorrer(item)
+            return
+        nombre = getattr(valor, "Name", None)
+        if nombre:
+            textos.append(str(nombre))
+        for atributo in ("ForLayerSet", "MaterialLayers", "Material", "Materials", "MaterialConstituents", "Constituents"):
+            try:
+                recorrer(getattr(valor, atributo, None))
+            except Exception:
+                pass
+
+    recorrer(material)
+    return textos
+
+
+def _es_acero_estructural(el):
+    """Detecta perfiles/productos de acero sin convertir concreto a kg.
+
+    La clase IFC no basta: una viga de concreto y una viga metálica pueden
+    ser ambas IfcBeam. Por eso se exige material IFC de acero o una
+    denominación inequívoca del perfil/tipo (HSS, ASTM A500, etc.).
+    Las armaduras se mantienen en _metrados_acero(), con su cálculo propio.
+    """
+    if el.is_a("IfcReinforcingBar"):
+        return False
+
+    candidatos = _textos_material(el)
+    for atributo in ("Name", "ObjectType", "Description"):
+        try:
+            valor = getattr(el, atributo, None)
+            if valor:
+                candidatos.append(str(valor))
+        except Exception:
+            pass
+
+    texto = " ".join(candidatos).upper()
+    return any(palabra in texto for palabra in _PALABRAS_ACERO)
+
+
+def _volumen_material_acero(dims, volumen_fallback):
+    """Obtiene el volumen de pared/material, no la caja exterior.
+
+    _vol_geom proviene de la malla IFC triangulada. En un perfil hueco esa
+    malla representa el sólido de pared, por lo que equivale a:
+    volumen exterior - volumen vacío.
+    """
+    volumen_geom = dims.get("_vol_geom")
+    if volumen_geom is not None and volumen_geom > 0:
+        return float(volumen_geom)
+    if volumen_fallback is not None and volumen_fallback > 0:
+        return float(volumen_fallback)
+    return None
 
 
 def _metrados_acero(el):
@@ -213,10 +288,26 @@ def calcular_metrados_final(el, dims, metrados_tipados, metrados_texto, priorida
         count = 1.0
         fuente_count = "default"
 
+    # Perfiles metálicos (IfcBeam/IfcMember/IfcColumn, por ejemplo) no son
+    # IfcReinforcingBar y por eso antes llegaban con weight=null. Para ellos
+    # se usa el volumen de la malla del sólido de acero: en un HSS ya es la
+    # pared, es decir, volumen exterior - volumen vacío. El concreto no entra
+    # en esta rama porque _es_acero_estructural exige material/denominación
+    # inequívoca de acero.
+    weight = None
+    fuente_peso = None
+    if _es_acero_estructural(el):
+        volumen_acero = _volumen_material_acero(dims, vol)
+        if volumen_acero is not None:
+            vol = volumen_acero
+            weight = volumen_acero * DENSIDAD_ACERO_KG_M3
+            fuente_vol = "acero_volumen"
+            fuente_peso = "acero_volumen"
+
     return {
-        "lon": lon, "area": area, "vol": vol, "weight": None, "count": count,
+        "lon": lon, "area": area, "vol": vol, "weight": weight, "count": count,
         "_area_neta_huecos": area_neta_huecos,
         "_vol_neta_huecos": vol_neta_huecos,
         "_fuente_lon": fuente_lon, "_fuente_area": fuente_area, "_fuente_vol": fuente_vol,
-        "_fuente_count": fuente_count, "_fuente_peso": None,
+        "_fuente_count": fuente_count, "_fuente_peso": fuente_peso,
     }

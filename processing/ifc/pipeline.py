@@ -29,10 +29,11 @@ def procesar_ifc(ifc_path: str, norma_path: str, classification_config: dict | N
         "code_property_set"/"code_property_name" (obligatorio),
         "description_property_set"/"description_property_name" y
         "unit_property_set"/"unit_property_name" (opcionales).
-      - "property_prefix": aplica en CUALQUIER mode — filtra qué
-        propiedades se capturan en general para el archivo, y decide la
-        prioridad de metrado (texto-prefijado > geométrico > tipado si
-        hay prefijo; tipado > geométrico > texto si no).
+      - "property_prefix": aplica en CUALQUIER mode — decide qué
+        propiedades pueden aportar al fallback textual del metrado. Todas
+        las propiedades IFC se conservan para el catálogo de plantillas
+        (texto-prefijado > geométrico > tipado si hay prefijo; tipado >
+        geométrico > texto si no).
     norma_path siempre se necesita (se abre norma.json para poder llamar
     normalizar() con un norma_index consistente, aunque
     clasificar_elementos_manual no lo use para clasificar)."""

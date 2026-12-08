@@ -185,6 +185,61 @@ def get_shape(el):
     return None
 
 
+def _volumen_componentes_escalera(el):
+    """Integra el volumen de los componentes geométricos de una escalera.
+
+    En varios IFC exportados desde Revit el ``IfcStair`` es solamente el
+    contenedor paramétrico: no tiene ``Representation`` propia. La geometría
+    real puede estar en hijos directos ``IfcStairFlight``/``IfcSlab`` o en un
+    ``IfcStair`` hijo anidado. Las barandas también pueden estar agregadas al
+    conjunto, pero no forman parte del volumen de concreto y se excluyen.
+    """
+    if not el.is_a("IfcStair"):
+        return None
+
+    volumen_total = 0.0
+    componentes = []
+    visitados = set()
+
+    def recolectar_componente(componente):
+        """Recorre la descomposición hasta llegar a sólidos medibles."""
+        if componente.id() in visitados or componente.is_a("IfcRailing"):
+            return
+        visitados.add(componente.id())
+
+        hijos = [
+            hijo
+            for relacion_hija in getattr(componente, "IsDecomposedBy", [])
+            for hijo in getattr(relacion_hija, "RelatedObjects", [])
+            if not hijo.is_a("IfcRailing")
+        ]
+        if hijos:
+            for hijo in hijos:
+                recolectar_componente(hijo)
+            return
+
+        if (
+            componente.is_a("IfcStairFlight")
+            or componente.is_a("IfcSlab")
+            or componente.is_a("IfcStair")
+        ):
+            componentes.append(componente)
+
+    for relacion in getattr(el, "IsDecomposedBy", []):
+        for componente in getattr(relacion, "RelatedObjects", []):
+            recolectar_componente(componente)
+
+    for componente in componentes:
+        shape = get_shape(componente)
+        if shape is None:
+            continue
+        vertices, triangulos, _, _ = triangulos_y_normales(shape)
+        if triangulos:
+            volumen_total += calcular_volumen_malla(vertices, triangulos)
+
+    return volumen_total if volumen_total > 0 else None
+
+
 def buscar_valor_en_psets(psets, palabras_clave):
     for pset_name, properties in psets.items():
         for prop_name, value in properties.items():
@@ -683,6 +738,13 @@ def obtener_dimensiones(el, psets):
     shape = get_shape(el)  # una sola vez, se reusa para la cascada Y el volumen
     dims = _resolver_dimensiones_por_cascada(el, psets, shape)
 
+    # IfcStair suele ser un contenedor sin geometría propia. En ese caso la
+    # medida de volumen debe salir del vuelo y los descansos que lo componen,
+    # no de Largo×Ancho×Alto del elemento padre.
+    volumen_escalera = _volumen_componentes_escalera(el)
+    if volumen_escalera is not None:
+        dims = {**dims, "_vol_geom": volumen_escalera}
+
     if dims.get("_vol_geom") is None and shape is not None:
         vertices, triangles, _, _ = triangulos_y_normales(shape)
         if triangles:
@@ -1044,14 +1106,20 @@ def extraer_metrados_revit_completo(el, property_prefix=None):
         prop_def = rel.RelatingPropertyDefinition
         if not prop_def or not prop_def.is_a("IfcPropertySet"):
             continue
+        property_set = str(getattr(prop_def, "Name", "") or "").strip()
         for prop in getattr(prop_def, "HasProperties", []):
             if not (prop.is_a("IfcPropertySingleValue") and prop.NominalValue is not None):
                 continue
             nombre = getattr(prop, "Name", "").upper().strip()
-            if property_prefix and not nombre.startswith(property_prefix.upper()):
-                continue  # modo manual: no es una propiedad que el usuario escribió, se descarta del todo
             valor = prop.NominalValue.wrappedValue if hasattr(prop.NominalValue, 'wrappedValue') else prop.NominalValue
-            propiedades[nombre] = valor
+            # Conserva el Property Set para no mezclar propiedades con el
+            # mismo nombre provenientes de conjuntos distintos.
+            propiedades[f"{property_set}::{nombre}"] = valor
+
+            # El prefijo sigue afectando el fallback del metrado, pero nunca
+            # elimina la propiedad del catálogo IFC.
+            if property_prefix and not nombre.startswith(property_prefix.upper()):
+                continue
 
             if _nombre_descalificado(nombre):
                 continue  # posición/referencia/fase/etc — nunca una dimensión, sea cual sea CLAVES_*

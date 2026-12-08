@@ -7,7 +7,7 @@
 // cuáles propiedades del IFC forman la clave (mínimo 2).
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, AlertTriangle, Eye, ChevronUp, ChevronDown, GripVertical } from 'lucide-react';
+import { X, Loader2, AlertTriangle, Eye, ChevronUp, ChevronDown, GripVertical, Search } from 'lucide-react';
 import {
   getAvailableElementoConjuntoFields,
   getElementoConjuntoConfig,
@@ -48,6 +48,7 @@ const ElementoConjuntoConfigModal: React.FC<ElementoConjuntoConfigModalProps> = 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [propertySearch, setPropertySearch] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +90,37 @@ const ElementoConjuntoConfigModal: React.FC<ElementoConjuntoConfigModalProps> = 
   }, [available]);
 
   const selectedKeys = useMemo(() => new Set(selected.map(fieldKey)), [selected]);
+
+  const groupedProperties = useMemo(() => {
+    const groups = new Map<string, AvailableElementoConjuntoFields['ifc_properties']>();
+    for (const property of available?.ifc_properties ?? []) {
+      const groupName = property.property_set?.trim() || 'Sin conjunto definido';
+      const group = groups.get(groupName) ?? [];
+      group.push(property);
+      groups.set(groupName, group);
+    }
+
+    return [...groups.entries()]
+      .sort(([left], [right]) => left.localeCompare(right, 'es'))
+      .map(([name, properties]) => ({
+        name,
+        properties: properties.slice().sort((left, right) => left.property_name.localeCompare(right.property_name, 'es')),
+      }));
+  }, [available]);
+
+  const filteredGroupedProperties = useMemo(() => {
+    const query = propertySearch.trim().toLocaleLowerCase('es');
+    if (!query) return groupedProperties;
+
+    return groupedProperties
+      .map((group) => ({
+        ...group,
+        properties: group.properties.filter((property) =>
+          `${group.name} ${property.property_name}`.toLocaleLowerCase('es').includes(query)
+        ),
+      }))
+      .filter((group) => group.properties.length > 0);
+  }, [groupedProperties, propertySearch]);
 
   const toggleField = (f: ElementoConjuntoFieldInput) => {
     if (readOnly) return;
@@ -190,9 +222,10 @@ const ElementoConjuntoConfigModal: React.FC<ElementoConjuntoConfigModalProps> = 
 
           {/* Orden actual */}
           <div>
-            <h4 className="text-sm font-semibold text-slate-800 mb-2">
-              Clave actual ({selected.length} campo{selected.length !== 1 ? 's' : ''})
+            <h4 className="text-sm font-semibold text-slate-800 mb-1">
+              Campos escogidos ({selected.length})
             </h4>
+            <p className="mb-2 text-[11px] text-slate-500">Orden en el que se formará la clave del elemento conjunto.</p>
             {selected.length === 0 ? (
               <p className="text-xs text-slate-400 italic">Todavía no elegiste ningún campo.</p>
             ) : (
@@ -245,9 +278,9 @@ const ElementoConjuntoConfigModal: React.FC<ElementoConjuntoConfigModalProps> = 
 
           <div className="border-t border-gray-200" />
 
-          {/* Campos fijos */}
+          {/* Campos base */}
           <div>
-            <h4 className="text-sm font-semibold text-slate-800 mb-2">Campos fijos</h4>
+            <h4 className="text-sm font-semibold text-slate-800 mb-2">Campos base</h4>
             <div className="space-y-1.5">
               {available.builtin.map((b) => {
                 const f: ElementoConjuntoFieldInput = { field_type: 'builtin', builtin_field: b.builtin_field };
@@ -271,41 +304,79 @@ const ElementoConjuntoConfigModal: React.FC<ElementoConjuntoConfigModalProps> = 
             </div>
           </div>
 
-          {/* Propiedades del IFC */}
+          {/* Propiedades del modelo 3D, agrupadas por conjunto */}
           <div>
-            <h4 className="text-sm font-semibold text-slate-800 mb-2">Propiedades del IFC</h4>
-            {available.ifc_properties.length === 0 ? (
+            <h4 className="text-sm font-semibold text-slate-800 mb-1">Propiedades del modelo 3D</h4>
+            <p className="mb-2 text-[11px] text-slate-500">Selecciona las propiedades que quieras usar y encuéntralas agrupadas por conjunto.</p>
+            {groupedProperties.length === 0 ? (
               <p className="text-xs text-slate-400 italic">
                 No se encontró ninguna propiedad en los archivos IFC procesados de este proyecto todavía.
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                {available.ifc_properties.map((p) => {
-                  const f: ElementoConjuntoFieldInput = {
-                    field_type: 'property',
-                    property_set: p.property_set,
-                    property_name: p.property_name,
-                  };
-                  const isChecked = selectedKeys.has(fieldKey(f));
-                  return (
-                    <label
-                      key={fieldKey(f)}
-                      className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-md ${readOnly ? '' : 'cursor-pointer hover:bg-gray-50'}`}
+              <>
+                <div className="relative mb-2">
+                  <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={propertySearch}
+                    onChange={(event) => setPropertySearch(event.target.value)}
+                    placeholder="Buscar parámetro..."
+                    aria-label="Buscar propiedad del modelo 3D"
+                    className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-8 text-xs text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-[#0056b3] focus:ring-1 focus:ring-[#0056b3]/20"
+                  />
+                  {propertySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPropertySearch('')}
+                      aria-label="Limpiar búsqueda de propiedades"
+                      className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                     >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => toggleField(f)}
-                        disabled={readOnly}
-                        className="rounded border-gray-300 text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
-                      />
-                      <span className="text-sm text-slate-700 truncate">
-                        {p.property_set}::{p.property_name}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {filteredGroupedProperties.length === 0 ? (
+                  <p className="px-1 py-4 text-xs text-slate-400 italic">
+                    No se encontraron parámetros con “{propertySearch}”.
+                  </p>
+                ) : filteredGroupedProperties.map((group) => (
+                  <div key={group.name} className="overflow-hidden rounded-md border border-slate-200">
+                    <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-2">
+                      <span className="truncate text-xs font-semibold text-slate-700">{group.name}</span>
+                      <span className="shrink-0 text-[10px] text-slate-400">{group.properties.length} propiedades</span>
+                    </div>
+                    <div className="divide-y divide-slate-100 bg-white">
+                      {group.properties.map((p) => {
+                        const f: ElementoConjuntoFieldInput = {
+                          field_type: 'property',
+                          property_set: p.property_set?.trim() || undefined,
+                          property_name: p.property_name,
+                        };
+                        const isChecked = selectedKeys.has(fieldKey(f));
+                        return (
+                          <label
+                            key={fieldKey(f)}
+                            className={`flex items-center gap-2.5 px-3 py-2 ${readOnly ? '' : 'cursor-pointer hover:bg-blue-50/50'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleField(f)}
+                              disabled={readOnly}
+                              className="rounded border-gray-300 text-[#0056b3] focus:ring-[#0056b3] disabled:opacity-50"
+                            />
+                            <span className="truncate text-sm text-slate-700" title={p.property_name}>
+                              {p.property_name}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                </div>
+              </>
             )}
           </div>
 

@@ -14,6 +14,7 @@ import { projectService } from '../../services/project.service';
 import { getMyModuleAccess } from '../../services/module.service';
 import type { ModuleAccess } from '../../services/module.service';
 import ElementoConjuntoConfigModal from './Metrados/ElementoConjuntoConfigModal';
+import { getRecuentoHeader, useVerificacionElementos, type EstadoElementosData } from './Metrados/verificacionElementos';
 
 interface EditForm {
   name: string;
@@ -23,18 +24,6 @@ interface EditForm {
   description: string;
   client: string;
   contractor: string;
-}
-
-interface ElementoConjuntoResultado {
-  elemento_conjunto: string;
- 
-  repetidos: number | null;
-  faltantes?: string[];
-}
-
-interface EstadoElementosData {
-  campos_clave: string[];
-  resultados: ElementoConjuntoResultado[];
 }
 
 interface InicioTabProps {
@@ -96,30 +85,6 @@ const SectionLabel: React.FC<{ icon: React.ReactNode; children: React.ReactNode;
   </div>
 );
 
-// Deriva los conteos y filas de la tabla de "elemento conjunto" a partir
-// de la respuesta cruda del endpoint. Todo lo que se calcula acá sale de
-// campos que sí existen hoy en la API (elemento_conjunto, faltantes,
-// campos_clave). Lo que todavía no está confirmado (variación vs. semana
-// anterior, coherencia con valorización) se deja fuera a propósito.
-function useVerificacionElementos(data: EstadoElementosData | null | undefined) {
-  return React.useMemo(() => {
-    if (!data) return null;
-
-    // "repetidos" ya viene calculado por el backend por fila — acá solo
-    // contamos cuántas filas tienen más de una repetición.
-    const repetidos = data.resultados.filter((r) => (r.repetidos ?? 0) > 1).length;
-
-    const observacion = data.resultados.filter((r) => (r.faltantes?.length ?? 0) > 0).length;
-
-    return {
-      campos_clave: data.campos_clave,
-      filas: data.resultados,
-      repetidos,
-      observacion,
-    };
-  }, [data]);
-}
-
 const InicioTab: React.FC<InicioTabProps> = ({
   project,
   canActuallyEdit,
@@ -153,10 +118,6 @@ const InicioTab: React.FC<InicioTabProps> = ({
   const FILAS_VISIBLES_COLAPSADO = 3;
   const [verificacionExpandida, setVerificacionExpandida] = useState(false);
 
-  // Auto-scroll: cuando el mouse se acerca al borde superior o inferior
-  // del contenedor de la tabla (dentro de la franja "EDGE_ZONE_PX"), la
-  // tabla se desplaza sola en esa dirección — sin necesidad de agarrar
-  // la barra de scroll manualmente.
   const verificacionScrollRef = useRef<HTMLDivElement>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const EDGE_ZONE_PX = 32;
@@ -174,18 +135,12 @@ const InicioTab: React.FC<InicioTabProps> = ({
     if (!container) return;
     const rect = container.getBoundingClientRect();
     const offsetY = e.clientY - rect.top;
-
     let speed = 0;
-    if (offsetY < EDGE_ZONE_PX) {
-      // Cerca del borde superior: scroll hacia arriba, más rápido cuanto
-      // más pegado esté el mouse al borde.
-      speed = -MAX_SCROLL_SPEED * (1 - offsetY / EDGE_ZONE_PX);
-    } else if (offsetY > rect.height - EDGE_ZONE_PX) {
-      // Cerca del borde inferior: scroll hacia abajo.
+    if (offsetY < EDGE_ZONE_PX) speed = -MAX_SCROLL_SPEED * (1 - offsetY / EDGE_ZONE_PX);
+    else if (offsetY > rect.height - EDGE_ZONE_PX) {
       const dist = rect.height - offsetY;
       speed = MAX_SCROLL_SPEED * (1 - dist / EDGE_ZONE_PX);
     }
-
     stopAutoScroll();
     if (speed !== 0) {
       const step = () => {
@@ -240,10 +195,6 @@ const InicioTab: React.FC<InicioTabProps> = ({
 
   const verificacion = useVerificacionElementos(estadoElementos);
 
-  // Config de qué campos componen la clave de "elemento conjunto" —
-  // requiere permiso 'configure' del módulo Metrados (mismo criterio
-  // que ClassificationConfigModal en Visor3DTab). Se pide solo, acá,
-  // sin depender de nada que ya haya cargado el padre.
   const [metradosAccess, setMetradosAccess] = useState<ModuleAccess | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -627,13 +578,18 @@ const InicioTab: React.FC<InicioTabProps> = ({
                   <thead>
                     <tr className="bg-gray-100 text-gray-800 sticky top-0 z-10">
                       <th className="px-1.5 py-1 text-left font-semibold break-words border-r border-gray-200">
-                        {verificacion.campos_clave.join('_')}
+                        Modelo_{verificacion.campos_clave.join('_')}
                       </th>
                       <th className="px-1.5 py-1 text-center font-semibold break-words border-r border-gray-200">
-                        Recuento de {verificacion.campos_clave.join('_')}
+                        <span className="block break-words text-[9px] font-bold text-gray-900">
+                          {getRecuentoHeader(verificacion.campos_clave, verificacion.recuentoFormula)}
+                        </span>
                       </th>
                       <th className="px-1.5 py-1 text-center font-semibold break-words border-r border-gray-200">
-                        Coherencia de datos en parametros de seguimiento de obra y valorización
+                        <span className="block">Coherencia de datos en parámetros de seguimiento de obra y valorización</span>
+                        <span className="mt-1 block break-words text-[9px] font-normal text-gray-500">
+                          {verificacion.coherenciaFormula.length ? verificacion.coherenciaFormula.join('_') : 'Sin parámetros seleccionados'}
+                        </span>
                       </th>
                       <th className="px-1.5 py-1 text-center font-semibold break-words border-r border-gray-200">
                         Verificación de variación con semana anterior
@@ -661,9 +617,28 @@ const InicioTab: React.FC<InicioTabProps> = ({
                           )}
                         </td>
                         <td className="px-1.5 py-1 text-center text-gray-700 border-r border-gray-200">
-                          {fila.repetidos ?? 1}
+                          <span className="block text-[10px] font-semibold text-gray-700">{fila.recuento ?? fila.repetidos ?? 1}</span>
                         </td>
-                        <td className="px-1.5 py-1 text-center text-gray-400 border-r border-gray-200">N/A</td>
+                        <td className="px-1.5 py-1 text-left text-gray-700 border-r border-gray-200">
+                          {fila.coherencia && (
+                            <>
+                              <span className={`mt-1 inline-flex px-1 py-0.5 rounded text-[8px] font-semibold border ${
+                                fila.coherencia.estado === 'inconsistente'
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : fila.coherencia.estado === 'incompleto'
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : fila.coherencia.estado === 'no_aplica'
+                                      ? 'bg-slate-50 text-slate-500 border-slate-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}>
+                                {fila.coherencia.estado === 'coherente' ? 'Ok' : fila.coherencia.estado === 'no_aplica' ? 'No considerado' : fila.coherencia.detalle[0] || 'Revisar'}
+                              </span>
+                              <span className="mt-1 block text-[9px] text-gray-500">
+                                {fila.coherencia.detalle.join(' · ')}
+                              </span>
+                            </>
+                          )}
+                        </td>
                         <td className="px-1.5 py-1 text-center text-gray-400 border-r border-gray-200">—</td>
                         <td className="px-1.5 py-1 text-gray-400">—</td>
                       </tr>

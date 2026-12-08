@@ -229,7 +229,12 @@ const calcularTotalesPorPartida = (
         if (!partida || !acc) continue; // partida sin unit (carpeta) -> no se acumula
         const key = partida.unit ? UNIT_TO_METRADO_KEY[partida.unit] ?? "quantity" : "quantity";
         const valor = me[key];
-        acc.total += typeof valor === "number" ? valor : 0;
+        if (typeof valor === "number") {
+            // En 'und', quantity ya es el metrado unitario. En las demás
+            // unidades es la cantidad IFC que debe aplicarse al metrado.
+            const factorCantidad = partida.unit === "und" ? 1 : (me.quantity ?? 1);
+            acc.total += valor * factorCantidad;
+        }
         acc.elementCount += 1;
     }
 

@@ -7,6 +7,8 @@ import { IfcWorkerClient } from '../workers/ifcWorkerClient';
 
 export interface ParamIndexEntry {
   expressId: number;
+  globalId?: string;
+  decomposedExpressIds?: number[];
   elementName: string;
   typeName: string;
   category: string;
@@ -20,6 +22,23 @@ export interface PendingScreenshot {
 }
 
 const unwrapModelValue = (value: any): any => value && typeof value === 'object' && 'value' in value ? value.value : value;
+
+const relatedObjectIds = (value: any): number[] => {
+  if (Array.isArray(value)) return value.flatMap(relatedObjectIds);
+  if (typeof value === 'number' && Number.isFinite(value)) return [value];
+  if (!value || typeof value !== 'object') return [];
+  if (value.value !== undefined) return relatedObjectIds(value.value);
+  if (value.expressId !== undefined) return relatedObjectIds(value.expressId);
+  if (value.localId !== undefined) return relatedObjectIds(value.localId);
+  return [];
+};
+
+const decomposedIdsFromModelData = (data: any): number[] => {
+  const relations = Array.isArray(data?.IsDecomposedBy) ? data.IsDecomposedBy : [];
+  return [...new Set(relations.flatMap((relation: any) =>
+    relatedObjectIds(relation?.RelatedObjects ?? relation?.relatedObjects ?? [])
+  ))];
+};
 
 const modelQuantityValue = (quantity: any): any => {
   for (const field of ['LengthValue', 'AreaValue', 'VolumeValue', 'CountValue', 'WeightValue', 'TimeValue', 'NumberValue']) {
@@ -62,6 +81,7 @@ export function useModelLoader(
 
   fragmentsBuffer: ArrayBuffer | null = null,
   fileBuffers: ArrayBuffer[] = [],
+  sourceFileIds: string[] = [],
   preserveIfcCoordinates = false,
 ) {
   const { canvasRef, containerRef, rendererRef, storeRef, modelBoundsRef } = refs;
@@ -275,6 +295,7 @@ export function useModelLoader(
                   relations: {
                     IsDefinedBy: { attributes: true, relations: true },
                     IsTypedBy: { attributes: true, relations: true },
+                    IsDecomposedBy: { attributes: true, relations: true },
                     HasPropertySets: { attributes: true, relations: true },
                     HasProperties: { attributes: true, relations: true },
                     DefinesOccurrence: { attributes: false, relations: false },
@@ -283,28 +304,59 @@ export function useModelLoader(
                 } as any);
                 dataList.forEach((data, j) => {
                   const expressId = batch[j];
-                  const elementName = data?.Name?.value ?? `#${expressId}`;
-                  const typeName = data?._category?.value ?? '';
-                  const instancePsets = Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [];
+                  // Fragments puede devolver estos atributos como valores
+                  // simples o como objetos { value }. Normalizar aquí es
+                  // importante para reconocer una IfcStair padre al buscar
+                  // una fila de metrados.
+                  const elementName = unwrapModelValue(data?.Name) ?? `#${expressId}`;
+                  const typeName = unwrapModelValue(data?._category) ?? '';
+                  const globalId = unwrapModelValue(data?._guid) ?? unwrapModelValue(data?.GlobalId) ?? '';
+                  const relationIds = model.getItemRelations?.(expressId)?.IsDecomposedBy ?? [];
+                  const decomposedExpressIds = relationIds.length > 0
+                    ? [...new Set(relationIds)]
+                    : decomposedIdsFromModelData(data);
+                  // Indexamos los atributos base además de los Psets. Así la
+                  // selección desde metrados puede resolver elementos sin
+                  // propiedades propias, como escaleras contenedoras.
+                  index.push({
+                    expressId, globalId, decomposedExpressIds, elementName, typeName, category: 'Identificación',
+                    paramName: 'Name', paramValue: String(elementName),
+                  });
+                  const tagValue = unwrapModelValue(data?.Tag);
+                  if (tagValue !== undefined && tagValue !== null && String(tagValue).trim() !== '') {
+                    index.push({
+                      expressId, globalId, decomposedExpressIds, elementName, typeName, category: 'Identificación',
+                      paramName: 'Tag', paramValue: String(tagValue),
+                    });
+                  }
+                  const relatedValues = (value: any): any[] => {
+                    if (Array.isArray(value)) return value;
+                    return value == null ? [] : [value];
+                  };
+
+                  // IsDefinedBy contiene relaciones IFCRELDEFINESBYPROPERTIES,
+                  // no los psets directamente. Leer la relación como si fuera
+                  // un pset mezcla datos de tipo/categoría con el parámetro
+                  // elegido (por ejemplo Beam/Column dentro de ALB-Bloque).
+                  // La fuente correcta es RelatingPropertyDefinition.
+                  const instancePsets = (Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [])
+                    .flatMap((relatedObject: any) => [
+                      ...relatedValues(relatedObject?.RelatingPropertyDefinition),
+                      ...relatedValues(relatedObject?.HasPropertySets),
+                    ]);
                   // Fragments expone IFCRELDEFINESBYTYPE bajo IsDefinedBy
                   // del elemento; IsTypedBy corresponde a la lectura directa
                   // del IFC con web-ifc. Revisamos ambos formatos para que
                   // los parámetros de tipo también entren al buscador.
                   const typePsets = (Array.isArray(data?.IsDefinedBy) ? data.IsDefinedBy : [])
                     .flatMap((relatedObject: any) => [
-                      ...(Array.isArray(relatedObject?.HasPropertySets) ? relatedObject.HasPropertySets : []),
-                      ...(Array.isArray(relatedObject?.RelatingType) ? relatedObject.RelatingType : [])
-                        .flatMap((typeObject: any) => Array.isArray(typeObject?.HasPropertySets)
-                          ? typeObject.HasPropertySets
-                          : []),
+                      ...relatedValues(relatedObject?.HasPropertySets),
+                      ...relatedValues(relatedObject?.RelatingType)
+                        .flatMap((typeObject: any) => relatedValues(typeObject?.HasPropertySets)),
                     ]);
                   const legacyTypePsets = (Array.isArray(data?.IsTypedBy) ? data.IsTypedBy : [])
-                    .flatMap((relation: any) => Array.isArray(relation?.RelatingType)
-                      ? relation.RelatingType
-                      : relation?.RelatingType ? [relation.RelatingType] : [relation])
-                    .flatMap((typeObject: any) => Array.isArray(typeObject?.HasPropertySets)
-                      ? typeObject.HasPropertySets
-                      : []);
+                    .flatMap((relation: any) => relatedValues(relation?.RelatingType ?? relation))
+                    .flatMap((typeObject: any) => relatedValues(typeObject?.HasPropertySets));
                   const psets = [
                     ...instancePsets,
                     ...[...typePsets, ...legacyTypePsets]
@@ -441,7 +493,10 @@ export function useModelLoader(
             onDetailDone: () => {
               resolve();
             },
-          }, { coordinateToOrigin: !preserveIfcCoordinates }).catch(reject);
+          }, {
+            coordinateToOrigin: !preserveIfcCoordinates,
+            sourceFileIds,
+          }).catch(reject);
         });
       } catch (err) {
         if (!isMounted) return;
@@ -474,7 +529,7 @@ export function useModelLoader(
         URL.revokeObjectURL(pendingScreenshotRef.current.previewUrl);
       }
     };
-  }, [fileBuffer, fragmentsBuffer, fileBuffers, preserveIfcCoordinates]);
+  }, [fileBuffer, fragmentsBuffer, fileBuffers, sourceFileIds, preserveIfcCoordinates]);
 
   const handleFitToView = useCallback(() => rendererRef.current?.fitToView?.(), [rendererRef]);
 
@@ -523,8 +578,18 @@ export function useModelLoader(
     setPendingScreenshot(null);
   }, []);
 
+  const resolveRenderIds = useCallback(
+    (
+      expressIds: number[],
+      globalIds?: (string | null)[],
+      sourceIds?: (string | null)[],
+    ) => storeRef.current?.client?.resolveElementIds(expressIds, globalIds, sourceIds) ?? Promise.resolve([]),
+    [storeRef],
+  );
+
   return {
     loading, error, progress, debugInfo, ready, typeGroups, levelGroups, paramIndex,
+    resolveRenderIds,
     handleFitToView, setPresetView,
     takeScreenshot, pendingScreenshot, discardScreenshot, downloadScreenshot,
   };
@@ -605,7 +670,11 @@ function boostSaturation(color: THREE.Color, factor: number): THREE.Color {
 void boostSaturation;
 
 
-const GHOSTED_ALPHA_FACTOR = 0.06;
+// El contexto no seleccionado debe seguir visible, pero claramente separado
+// del metrado activo, incluso cuando el color original del IFC es blanco.
+// Usar una alfa fija evita que esos elementos parezcan sólidos por heredar
+// una opacidad alta del material original.
+const GHOSTED_ALPHA = 0.12;
 
 function applyPerElementShader(material: THREE.MeshStandardMaterial) {
   material.onBeforeCompile = (shader) => {
@@ -626,7 +695,7 @@ function applyPerElementShader(material: THREE.MeshStandardMaterial) {
       )
       .replace(
         '#include <color_fragment>',
-        `#include <color_fragment>\nif (vHidden > 0.5) { discard; }\nif (vSelected > 0.5) { diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.0, 0.898, 1.0), 0.6); }\nif (vGhosted > 0.5) { diffuseColor.a *= ${GHOSTED_ALPHA_FACTOR.toFixed(3)}; }`
+        `#include <color_fragment>\nif (vHidden > 0.5) { discard; }\nif (vSelected > 0.5) { diffuseColor.rgb = vec3(0.0, 0.898, 1.0); }\nif (vGhosted > 0.5) { diffuseColor.rgb = vec3(0.61, 0.64, 0.69); diffuseColor.a = ${GHOSTED_ALPHA.toFixed(3)}; }`
       );
   };
   material.customProgramCacheKey = () => 'per-element-vis-sel-ghost';

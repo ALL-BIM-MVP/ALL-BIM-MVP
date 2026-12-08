@@ -49,6 +49,11 @@ const propertySetViews = (propertySets: any[], scope: 'instance' | 'type') =>
       properties: propertyRows(pset),
     }));
 
+const isStructuralRebar = (data: Record<string, any>): boolean => {
+  const category = String(unwrapIfcValue(data?._category) ?? '').toUpperCase();
+  return category.includes('REINFORCINGBAR') || category.includes('STRUCTURALREBAR');
+};
+
 const typeObjectsFromData = (data: Record<string, any>): any[] => {
   const result: any[] = [];
   const seen = new Set<any>();
@@ -56,10 +61,10 @@ const typeObjectsFromData = (data: Record<string, any>): any[] => {
     if (!candidate || typeof candidate !== 'object' || seen.has(candidate)) return;
     const category = String(unwrapIfcValue(candidate?._category) ?? '').toUpperCase();
     const looksLikeType = Boolean(
-      candidate?.HasPropertySets ||
-      candidate?.ApplicableOccurrence ||
-      candidate?.PredefinedType ||
-      category.endsWith('TYPE'),
+      category.endsWith('TYPE') ||
+      category.includes('TYPEOBJECT') ||
+      category.includes('TYPEPRODUCT') ||
+      (candidate?.HasPropertySets && (candidate?.ApplicableOccurrence || candidate?.PredefinedType)),
     );
     if (looksLikeType) {
       seen.add(candidate);
@@ -83,6 +88,10 @@ const typeObjectsFromData = (data: Record<string, any>): any[] => {
     addTypeObject(relation);
     for (const typeObject of asArray(relation?.RelatingType ?? relation)) addTypeObject(typeObject);
   }
+
+  // No recorrer el grafo completo: las relaciones inversas pueden saltar a
+  // tipos de otros elementos del modelo. Para el caso IFC2X3 de armaduras,
+  // la asociación adicional se resuelve por ID de tipo/Tag más abajo.
   return result;
 };
 
@@ -115,6 +124,142 @@ const typeAttributeViews = (data: Record<string, any>) => {
   return properties.length > 0
     ? [{ name: 'Datos de Tipo', scope: 'type' as const, properties }]
     : [];
+};
+
+const reinforcingBarTypeViews = (data: Record<string, any>) => {
+  if (!isStructuralRebar(data) || typeObjectsFromData(data).length > 0) return [];
+
+  const properties: { name: string; value: any }[] = [];
+  const seen = new Set<string>();
+  const add = (name: any, value: any) => {
+    const normalizedName = String(unwrapIfcValue(name) ?? '').trim();
+    const normalizedValue = unwrapIfcValue(value);
+    if (!normalizedName || normalizedValue === null || normalizedValue === undefined || normalizedValue === '' || seen.has(normalizedName)) return;
+    properties.push({ name: normalizedName, value: normalizedValue });
+    seen.add(normalizedName);
+  };
+
+  // En muchos IFC de Revit no se exporta IfcReinforcingBarType. En ese caso
+  // ObjectType y Familia/Familia y tipo son la información de tipo disponible
+  // en la propia ocurrencia de la barra.
+  add('Tipo de objeto', data?.ObjectType);
+  add('Nombre', data?.Name);
+  add('Descripción', data?.Description);
+
+  const sourceProperties = propertySetViews(asArray(data?.IsDefinedBy), 'instance')
+    .flatMap((pset) => pset.properties);
+  const family = sourceProperties.find((property) => /^(familia|family)$/i.test(property.name.trim()));
+  const familyAndType = sourceProperties.find((property) => /^(familia y tipo|family and type)$/i.test(property.name.trim()));
+  add('Nombre de familia', family?.value);
+  add('Nombre de tipo', familyAndType?.value ?? data?.ObjectType);
+
+  for (const property of sourceProperties) {
+    const normalizedName = property.name.trim();
+    if (/^(familia|family|familia y tipo|family and type|tipo|type|nombre de tipo|type name)$/i.test(normalizedName)
+      || /^(cobie\.type|exportar tipo a ifc|tipo ifcguid|subproyecto|nombre de familia|family name)/i.test(normalizedName)) {
+      add(normalizedName, property.value);
+    }
+  }
+
+  return properties.length > 0
+    ? [{ name: 'Datos de Tipo', scope: 'type' as const, properties }]
+    : [];
+};
+
+// La relación de una ocurrencia con su tipo puede venir como una cadena de
+// relaciones (elemento -> IfcRelDefinesByType -> IfcReinforcingBarType ->
+// HasPropertySets). Pedir solo algunas relaciones deja el tipo como una
+// referencia incompleta en ciertos IFC, especialmente en armaduras.
+const selectionItemDataConfig = {
+  attributesDefault: true,
+  relations: {
+    IsDefinedBy: { attributes: true, relations: true },
+    IsTypedBy: { attributes: true, relations: true },
+    RelatingType: { attributes: true, relations: true },
+    HasPropertySets: { attributes: true, relations: true },
+    HasProperties: { attributes: true, relations: true },
+    ObjectTypeOf: { attributes: false, relations: false },
+    DefinesOccurrence: { attributes: false, relations: false },
+    OwnerHistory: { attributes: true, relations: false },
+  },
+} as const;
+
+const typeProductCatalogCache = new WeakMap<object, Promise<any[]>>();
+
+const findTypeProductByTag = (
+  value: any,
+  targetTag: string,
+  visited = new Set<object>(),
+): any | null => {
+  if (!value || typeof value !== 'object') return null;
+  if (visited.has(value)) return null;
+  visited.add(value);
+
+  if (!Array.isArray(value)) {
+    const category = String(unwrapIfcValue(value?._category) ?? '').toUpperCase();
+    const tag = String(unwrapIfcValue(value?.Tag) ?? '').trim();
+    if (tag === targetTag && /TYPEPRODUCT|TYPEOBJECT|TYPE$/i.test(category)) return value;
+  }
+
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    const match = findTypeProductByTag(child, targetTag, visited);
+    if (match) return match;
+  }
+  return null;
+};
+
+const getTypeProductCatalog = async (model: any): Promise<any[]> => {
+  const modelKey = model as object;
+  const cached = typeProductCatalogCache.get(modelKey);
+  if (cached) return cached;
+
+  const pending = (async () => {
+    // Algunos .frag exponen IfcTypeProduct con una clave de categoría que no
+    // coincide literalmente con /TYPEPRODUCT$/. Consultamos el índice de
+    // categorías y filtramos sus nombres, sin traer datos de ocurrencias.
+    const byCategory = await model.getItemsOfCategories([/.*/]);
+    const typeIds = Object.entries(byCategory ?? {})
+      .filter(([category]) => /TYPEPRODUCT|TYPEOBJECT|TYPE$/i.test(category))
+      .flatMap(([, ids]) => asArray(ids));
+    return typeIds.length > 0
+      ? model.getItemsData(typeIds, selectionItemDataConfig)
+      : [];
+  })();
+  typeProductCatalogCache.set(modelKey, pending);
+  return pending;
+};
+
+const getSelectionItemData = async (model: any, localId: number): Promise<Record<string, any>> => {
+  const [data] = await model.getItemsData([localId], selectionItemDataConfig);
+  const itemData = data ?? {};
+  const category = String(unwrapIfcValue(itemData?._category) ?? '').toUpperCase();
+  if (!isStructuralRebar(itemData)) return itemData;
+
+  const typeId = propertySetViews(asArray(itemData?.IsDefinedBy), 'instance')
+    .flatMap((pset) => pset.properties)
+    .find((property) => /^ID DE TIPO$/i.test(property.name.trim()))?.value;
+  if (typeId === undefined || typeId === null || typeId === '') return itemData;
+
+  try {
+    const normalizedTypeId = String(unwrapIfcValue(typeId)).trim();
+    // La relación fiable en este IFC es ID de tipo (ocurrencia) = Tag
+    // (IfcTypeProduct). Nunca asociar por nombre: puede devolver el tipo de
+    // otro elemento, como una columna.
+    const typeData = findTypeProductByTag(itemData, normalizedTypeId)
+      ?? (await getTypeProductCatalog(model)).find((candidate) =>
+        String(unwrapIfcValue(candidate?.Tag) ?? '').trim() === normalizedTypeId,
+      );
+    if (typeData) {
+      return {
+        ...itemData,
+        IsTypedBy: [...asArray(itemData.IsTypedBy), { RelatingType: [typeData] }],
+      };
+    }
+  } catch {
+    // El catálogo de tipos es un respaldo para IFC2X3; la instancia sigue
+    // mostrándose aunque el tipo no esté indexado en el fragmento.
+  }
+  return itemData;
 };
 
 const formatIfcHistoryDate = (value: any): string => {
@@ -157,6 +302,7 @@ function itemDataToSelectedEntity(localId: number, data: Record<string, any>): S
   const propertySets = [
     ...propertySetViews(isDefinedBy, 'instance'),
     ...typeAttributeViews(data),
+    ...reinforcingBarTypeViews(data),
     ...propertySetViews(typePropertySets(data), 'type'),
   ];
 
@@ -187,6 +333,7 @@ export function useFragmentsSelection(
   suppressedRef2?: React.RefObject<boolean>,
   enableMultiSelection = false,
   onSelectionChange?: (globalIds: string[]) => void,
+  expandSelection?: (localId: number, globalId: string) => Promise<number[]>,
 ) {
 
   const selectedLocalIdsRef = useRef<number[]>([]);
@@ -223,12 +370,22 @@ export function useFragmentsSelection(
       try {
         const result = await model.raycast({ camera, mouse, dom: canvas });
 
+        let clickedEntity: SelectedEntity | null = null;
+        let clickedIds = result ? [result.localId] : [];
+        if (result) {
+          const clickedData = await getSelectionItemData(model, result.localId);
+          clickedEntity = itemDataToSelectedEntity(result.localId, clickedData);
+          if (expandSelection) {
+            clickedIds = await expandSelection(result.localId, clickedEntity.globalId);
+          }
+        }
+
         // Centra la órbita en el elemento completo, no en el centro general
         // del modelo. El vuelo conserva la orientación actual y solo cambia
         // el objetivo y la distancia para que el elemento quede enfocado.
         if (result) {
           try {
-            const box = await model.getMergedBox([result.localId]);
+            const box = await model.getMergedBox(clickedIds);
             if (box && !box.isEmpty()) {
               const center = box.getCenter(new THREE.Vector3());
               // Reubica únicamente el objetivo de órbita y conserva la
@@ -248,22 +405,10 @@ export function useFragmentsSelection(
           }
 
           if (result) {
-            await model.highlight([result.localId], HIGHLIGHT_MATERIAL);
-            selectedLocalIdsRef.current = [result.localId];
+            await model.highlight(clickedIds, HIGHLIGHT_MATERIAL);
+            selectedLocalIdsRef.current = clickedIds;
 
-            const [data] = await model.getItemsData([result.localId], {
-              attributesDefault: true,
-              relations: {
-                IsDefinedBy: { attributes: true, relations: true },
-                IsTypedBy: { attributes: true, relations: true },
-                HasPropertySets: { attributes: true, relations: true },
-                HasProperties: { attributes: true, relations: true },
-                DefinesOccurrence: { attributes: false, relations: false },
-                ObjectTypeOf: { attributes: false, relations: false },
-                OwnerHistory: { attributes: true, relations: true },
-              },
-            } as any);
-            setSelectedEntity(itemDataToSelectedEntity(result.localId, data ?? {}));
+            setSelectedEntity(clickedEntity);
             selectedPointRef.current = { x: result.point.x, y: result.point.y, z: result.point.z };
             setPopupVisible(true);
           } else {
@@ -285,28 +430,18 @@ export function useFragmentsSelection(
           setPopupScreenPos(null);
           onSelectionChange?.([]);
         } else {
-          const [clickedData] = await model.getItemsData([result.localId], {
-            attributesDefault: true,
-            relations: {
-              IsDefinedBy: { attributes: true, relations: true },
-              IsTypedBy: { attributes: true, relations: true },
-              HasPropertySets: { attributes: true, relations: true },
-              HasProperties: { attributes: true, relations: true },
-              DefinesOccurrence: { attributes: false, relations: false },
-              ObjectTypeOf: { attributes: false, relations: false },
-              OwnerHistory: { attributes: true, relations: true },
-            },
-          } as any);
-          const clickedEntity = itemDataToSelectedEntity(result.localId, clickedData ?? {});
           const selected = e.ctrlKey
             ? new Set(selectedLocalIdsRef.current)
             : new Set<number>();
-          if (e.ctrlKey && selected.has(result.localId)) {
-            selected.delete(result.localId);
-            globalIdByLocalIdRef.current.delete(result.localId);
+          const allClickedSelected = clickedIds.every((id) => selected.has(id));
+          if (e.ctrlKey && allClickedSelected) {
+            clickedIds.forEach((id) => {
+              selected.delete(id);
+              globalIdByLocalIdRef.current.delete(id);
+            });
           } else {
-            selected.add(result.localId);
-            globalIdByLocalIdRef.current.set(result.localId, clickedEntity.globalId);
+            clickedIds.forEach((id) => selected.add(id));
+            if (clickedEntity) globalIdByLocalIdRef.current.set(result.localId, clickedEntity.globalId);
           }
 
           if (selectedLocalIdsRef.current.length > 0) {
@@ -319,19 +454,8 @@ export function useFragmentsSelection(
               ? result.localId
               : selectedLocalIdsRef.current[selectedLocalIdsRef.current.length - 1]!;
             if (focusedId !== result.localId) {
-              const [focusedData] = await model.getItemsData([focusedId], {
-                attributesDefault: true,
-                relations: {
-                  IsDefinedBy: { attributes: true, relations: true },
-                  IsTypedBy: { attributes: true, relations: true },
-                  HasPropertySets: { attributes: true, relations: true },
-                  HasProperties: { attributes: true, relations: true },
-                  DefinesOccurrence: { attributes: false, relations: false },
-                  ObjectTypeOf: { attributes: false, relations: false },
-                  OwnerHistory: { attributes: true, relations: true },
-                },
-              } as any);
-              setSelectedEntity(itemDataToSelectedEntity(focusedId, focusedData ?? {}));
+              const focusedData = await getSelectionItemData(model, focusedId);
+              setSelectedEntity(itemDataToSelectedEntity(focusedId, focusedData));
             } else {
               setSelectedEntity(clickedEntity);
             }
@@ -363,7 +487,7 @@ export function useFragmentsSelection(
       canvas.removeEventListener('mousedown', onMouseDown);
       canvas.removeEventListener('click', onClick);
     };
-  }, [rendererRef, storeRef, canvasRef, suppressedRef, suppressedRef2, enableMultiSelection, onSelectionChange]);
+  }, [rendererRef, storeRef, canvasRef, suppressedRef, suppressedRef2, enableMultiSelection, onSelectionChange, expandSelection]);
 
   // Resalta un GRUPO de ids a la vez (todos con el mismo
   // HIGHLIGHT_MATERIAL) y muestra en el popup las propiedades de
@@ -398,19 +522,8 @@ export function useFragmentsSelection(
       setPopupVisible(false);
       setPopupScreenPos(null);
     } else {
-      const [data] = await model.getItemsData([primaryId], {
-        attributesDefault: true,
-        relations: {
-          IsDefinedBy: { attributes: true, relations: true },
-          IsTypedBy: { attributes: true, relations: true },
-          HasPropertySets: { attributes: true, relations: true },
-          HasProperties: { attributes: true, relations: true },
-          DefinesOccurrence: { attributes: false, relations: false },
-          ObjectTypeOf: { attributes: false, relations: false },
-          OwnerHistory: { attributes: true, relations: true },
-        },
-      } as any);
-      setSelectedEntity(itemDataToSelectedEntity(primaryId, data ?? {}));
+      const data = await getSelectionItemData(model, primaryId);
+      setSelectedEntity(itemDataToSelectedEntity(primaryId, data));
       selectedPointRef.current = worldPoint;
       setPopupVisible(true);
     }
@@ -426,6 +539,8 @@ export function useFragmentsSelection(
     localId: number,
     worldPoint: { x: number; y: number; z: number }
   ) => selectFragmentsGroupByLocalIds([localId], localId, worldPoint), [selectFragmentsGroupByLocalIds]);
+
+  const getSelectedFragmentsLocalIds = useCallback(() => [...selectedLocalIdsRef.current], []);
 
   // "Buscar ID/GUID" para el camino Fragments — mismo alcance que
   // selectByIdOrGuid en useEntitySelection.ts: un número se interpreta
@@ -545,6 +660,7 @@ export function useFragmentsSelection(
     // en useEntitySelection.ts (setSelection con la lista completa).
     selectFragmentsEntityByLocalId,
     selectFragmentsGroupByLocalIds,
+    getSelectedFragmentsLocalIds,
     fragmentsPopupVisible: popupVisible,
     fragmentsPopupScreenPos: popupScreenPos,
     dismissFragmentsPopup: dismissPopup,

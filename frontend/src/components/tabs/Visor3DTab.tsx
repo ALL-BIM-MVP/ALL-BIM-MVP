@@ -2,9 +2,9 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom'
 import {
   Upload, FileText, X, Maximize2, Minimize2, FileSearch, Box,
-  ChevronLeft, ChevronRight, Search, RefreshCw, FileDown,
+  Search, RefreshCw, FileDown,
   HardDrive, CloudDownload, Eye, Cpu, CheckCircle2, AlertTriangle, Loader2, Info,
-  FileStack, Layers, Settings, FileSpreadsheet, Building2, FlaskConical, RotateCcw, Lock
+  FileStack, Layers, Settings, FileSpreadsheet, Building2, FlaskConical, RotateCcw, Lock, Save
 } from 'lucide-react';
 import IFCViewer, { IFCViewerHandle } from '../IFCViewer/IFCViewer';
 import { parseIfcHeader, IfcFileInfo } from '../IFCViewer/utils/parseIfcHeader';
@@ -12,6 +12,8 @@ import { convertIfcToFragmentsClientSide } from '../IFCViewer/workers/fragmentsI
 import { UploadSimple, X as XIcon } from '@phosphor-icons/react';
 import PartidasTree from './Metrados/PartidasTree';
 import ClassificationConfigModal from './Metrados/ClassificationConfigModal';
+import VerificacionElementosModal from './Metrados/VerificacionElementosModal';
+import type { EstadoElementosData } from './Metrados/verificacionElementos';
 import {
   IfcFile,
   IfcStatus,
@@ -45,6 +47,8 @@ import { useAuth } from '../../context/AuthContext';
 interface Visor3DTabProps {
   projectId: number;
   isActive?: boolean; 
+  estadoElementos?: EstadoElementosData | null;
+  onVerificationConfigSaved?: () => void;
 }
 
 type PanelStatus = 'unprocessed' | 'processing' | 'done' | 'error';
@@ -60,6 +64,49 @@ function formatBytes(bytesStr: string): string {
   const bytes = Number(bytesStr);
   if (!Number.isFinite(bytes)) return '—';
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+const FEDERATED_SELECTION_PREFIX = 'federated-selection:';
+
+type FederatedIfcInfo = {
+  fileName: string;
+  info: IfcFileInfo;
+};
+
+function getFederatedSelectionId(projectId: number): string {
+  return `${FEDERATED_SELECTION_PREFIX}${projectId}`;
+}
+
+function isFederatedSelection(fileId: string | null): boolean {
+  return fileId?.startsWith(FEDERATED_SELECTION_PREFIX) === true;
+}
+
+function buildFederatedSelection(projectId: number, files: IfcFile[]): IfcFile | null {
+  if (files.length === 0) return null;
+
+  const totalBytes = files.reduce((total, file) => {
+    const size = Number(file.file_size);
+    return Number.isFinite(size) ? total + size : total;
+  }, 0);
+  const latestUpload = files
+    .map((file) => file.uploaded_at)
+    .sort()
+    .at(-1) ?? new Date().toISOString();
+  const first = files[0];
+
+  return {
+    ...first,
+    file_id: getFederatedSelectionId(projectId),
+    name: 'Federado',
+    file_size: String(totalBytes),
+    uploaded_at: latestUpload,
+    ifc_document_id: null,
+    ifc_document_name: null,
+    version_number: null,
+    is_current: true,
+    specialty_code: 'federado',
+    specialty_name: `Incluye ${files.length} archivos IFC`,
+  };
 }
 
 // Mensaje más claro para códigos de error puntuales del backend — sin
@@ -149,7 +196,12 @@ const VersionBadge: React.FC<{ versionNumber: number | null; isCurrent: boolean 
   );
 };
 
-const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) => {
+const Visor3DTab: React.FC<Visor3DTabProps> = ({
+  projectId,
+  isActive = true,
+  estadoElementos,
+  onVerificationConfigSaved,
+}) => {
   const { user } = useAuth();
 
   const [metradosAccess, setMetradosAccess] = useState<ModuleAccess | null>(null);
@@ -183,6 +235,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
 
   const [ifcFile, setIfcFile] = useState<File | null>(null);
   const [ifcArrayBuffer, setIfcArrayBuffer] = useState<ArrayBuffer | null>(null);
+  // IFC guardados vigentes que se muestran juntos en la vista federada.
+  const [federatedIfcBuffers, setFederatedIfcBuffers] = useState<ArrayBuffer[]>([]);
+  const [federatedIfcFileIds, setFederatedIfcFileIds] = useState<string[]>([]);
   // Fragments como camino principal: se descarga/genera un .frag y se
   // le pasa a IFCViewer aparte de ifcArrayBuffer (ver fragmentsBuffer
   // en IFCViewer.tsx), que lo prefiere en cuanto está disponible — ver
@@ -193,11 +248,15 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const [fragmentsArrayBuffer, setFragmentsArrayBuffer] = useState<ArrayBuffer | null>(null);
   const loadTokenRef = useRef(0);
   const [ifcLoading, setIfcLoading] = useState(false);
+  const [syncingIfc, setSyncingIfc] = useState(false);
   const [ifcInfo, setIfcInfo] = useState<IfcFileInfo | null>(null);
+  const [federatedIfcInfos, setFederatedIfcInfos] = useState<FederatedIfcInfo[]>([]);
   const [activePanelTab, setActivePanelTab] = useState<'resumen' | 'metrados'>('resumen');
   const [infoPopoverOpen, setInfoPopoverOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [activePanel, setActivePanel] = useState<'metrados' | 'verification' | null>(null);
+  const panelOpen = activePanel !== null;
+  const verificationOpen = activePanel === 'verification';
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchId, setSearchId] = useState('');
@@ -207,6 +266,17 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const [currentFileId, setCurrentFileId] = useState<string | null>(null);
   const [panelStatus, setPanelStatus] = useState<PanelStatus>('unprocessed');
   const [panelErrorMessage, setPanelErrorMessage] = useState<string | null>(null);
+
+  // El visor individual usa Fragments y el federado usa el cargador
+  // multi-IFC. Ambos exponen las mismas herramientas, pero no deben
+  // compartir el estado interno de una sesión anterior (elemento
+  // seleccionado, aislamiento, filtros, mediciones o corte). Al cambiar la
+  // composición se remonta el componente completo, igual que al abrir un
+  // IFC separado, y se evita que un estado antiguo deje el modelo vacío o
+  // dirija una acción al archivo anterior.
+  const viewerSessionKey = federatedIfcFileIds.length > 1
+    ? `federated:${federatedIfcFileIds.join('|')}`
+    : `single:${currentFileId ?? ifcFile?.name ?? 'local'}`;
 
   // Cronómetro del cartel "Procesando archivo..." — el backend no manda
   // ningún porcentaje de avance (agregarlo tocaría todo el pipeline de
@@ -462,6 +532,30 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     d.name.toLowerCase().includes(documentSearch.trim().toLowerCase())
   );
 
+  const documentNameKey = (name: string) =>
+    name.replace(/\.[^.]+$/, '').trim().toLowerCase();
+
+  // Al guardar un IFC local, si ya existe un documento con el mismo nombre,
+  // se propone automáticamente como destino para crear la siguiente versión.
+  // El usuario todavía puede elegir otro documento desde la lista.
+  useEffect(() => {
+    if (
+      !showDocumentModal
+      || isReprocessFlow
+      || documentMode !== 'version'
+      || selectedDocumentId
+      || !fileAwaitingContext
+      || documents.length === 0
+    ) return;
+
+    const fileKey = documentNameKey(fileAwaitingContext.name);
+    const matchingDocument = documents.find((document) =>
+      documentNameKey(document.name) === fileKey
+      || document.versions.some((version) => documentNameKey(version.name) === fileKey)
+    );
+    if (matchingDocument) setSelectedDocumentId(matchingDocument.ifc_document_id);
+  }, [showDocumentModal, isReprocessFlow, documentMode, selectedDocumentId, fileAwaitingContext, documents]);
+
   const closeDocumentModal = () => {
     setShowDocumentModal(false);
     setFileAwaitingContext(null);
@@ -492,14 +586,16 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     documentMode === 'new' ? selectedSpecialtyId !== null : selectedDocumentId !== null;
 
   const [showLoadedModal, setShowLoadedModal] = useState(false);
-  const [loadedTab, setLoadedTab] = useState<'procesados' | 'no_procesados'>('procesados');
+  const [loadedTab, setLoadedTab] = useState<'procesados' | 'no_procesados' | 'federados'>('procesados');
   const [loadedFiles, setLoadedFiles] = useState<IfcFile[]>([]);
   const [loadedLoading, setLoadedLoading] = useState(false);
   const [loadedError, setLoadedError] = useState<string | null>(null);
   const [loadedSearch, setLoadedSearch] = useState('');
   const [selectedLoadedFileId, setSelectedLoadedFileId] = useState<string | null>(null);
   const [applyingSelection, setApplyingSelection] = useState(false);
-  const [onlyCurrentVersions, setOnlyCurrentVersions] = useState(true);
+  // Para seguimiento de obra, el selector del visor debe mostrar todo el
+  // historial IFC desde el inicio, no solamente la versión vigente.
+  const [onlyCurrentVersions, setOnlyCurrentVersions] = useState(false);
 
   const closeSearchOnInteract = () => {
     if (searchOpen) setSearchOpen(false);
@@ -562,7 +658,16 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [showEntryPopover]);
 
-  const loadBufferIntoViewer = (buffer: ArrayBuffer, sourceFile: File | null, ifcFileId?: string) => {
+  const loadBufferIntoViewer = (
+    buffer: ArrayBuffer,
+    sourceFile: File | null,
+    ifcFileId?: string,
+    options?: {
+      federateCurrentFiles?: boolean;
+      federatedBuffers?: Array<{ fileId: string; buffer: ArrayBuffer }>;
+      federatedFileNames?: string[];
+    },
+  ) => {
     // Copia ANTES de hacer cualquier otra cosa con `buffer` — más abajo
     // se guarda el ORIGINAL para el eventual respaldo web-ifc (si
     // Fragments termina fallando del todo) y esta copia es la que se
@@ -571,6 +676,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     const bufferForFragments = buffer.slice(0);
 
     setIfcInfo(parseIfcHeader(buffer));
+    setFederatedIfcInfos([]);
     setIfcFile(sourceFile);
 
     // A propósito NO se llama setIfcArrayBuffer(buffer) acá — Fragments
@@ -583,6 +689,8 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     // ifcArrayBuffer solo se termina seteando si Fragments falla de
     // verdad (ver el catch más abajo) — ahí sí, como último recurso.
     setIfcArrayBuffer(null);
+    setFederatedIfcBuffers([]);
+    setFederatedIfcFileIds([]);
 
     // Token de esta carga puntual — si el usuario cambia de archivo
     // mientras la conversión/descarga de abajo todavía está en vuelo
@@ -591,6 +699,24 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     // que ya está en pantalla.
     const myToken = ++loadTokenRef.current;
     setFragmentsArrayBuffer(null);
+
+    // La selección "Federado" del modal ya trae los archivos que forman
+    // la composición. Se inyectan juntos en el visor y no se vuelve a
+    // consultar la federación automática del proyecto.
+    if (options?.federatedBuffers && options.federatedBuffers.length > 1) {
+      const federatedBuffers = options.federatedBuffers;
+      const federatedInfos = federatedBuffers.map((item, index) => ({
+        fileName: options.federatedFileNames?.[index] ?? `IFC ${index + 1}`,
+        info: parseIfcHeader(item.buffer),
+      }));
+      setIfcArrayBuffer(federatedBuffers[0].buffer);
+      setFederatedIfcBuffers(federatedBuffers.map((item) => item.buffer));
+      setFederatedIfcFileIds(federatedBuffers.map((item) => item.fileId));
+      setFederatedIfcInfos(federatedInfos);
+      setIfcInfo(federatedInfos[0]?.info ?? parseIfcHeader(federatedBuffers[0].buffer));
+      setIfcLoading(false);
+      return;
+    }
 
     // Cubre TODO el tiempo de espera hasta que hay algo para mostrar —
     // antes este spinner solo tapaba la lectura del archivo local
@@ -601,6 +727,37 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     const stopLoadingIfCurrent = () => { if (loadTokenRef.current === myToken) setIfcLoading(false); };
 
     (async () => {
+      // En las cargas normales desde el proyecto, conserva todos los IFC
+      // vigentes de sus especialidades en una sola escena. La selección
+      // explícita del modal puede desactivar esta federación para mostrar
+      // únicamente el archivo que eligió el usuario.
+      if (ifcFileId && options?.federateCurrentFiles !== false) {
+        try {
+          const currentFiles = await listProjectIfcFiles(projectId, true, true);
+          if (currentFiles.length > 1) {
+            const buffers = await Promise.all(
+              currentFiles.map((file) => getFileContentArrayBuffer(file.file_id)),
+            );
+            if (loadTokenRef.current === myToken) {
+              const federatedInfos = buffers.map((fileBuffer, index) => ({
+                fileName: currentFiles[index]?.name ?? `IFC ${index + 1}`,
+                info: parseIfcHeader(fileBuffer),
+              }));
+              setIfcArrayBuffer(buffers[0] ?? buffer);
+              setFederatedIfcBuffers(buffers);
+              setFederatedIfcFileIds(currentFiles.map((file) => file.file_id));
+              setFragmentsArrayBuffer(null);
+              setFederatedIfcInfos(federatedInfos);
+              setIfcInfo(federatedInfos[0]?.info ?? parseIfcHeader(buffers[0] ?? buffer));
+              stopLoadingIfCurrent();
+            }
+            return;
+          }
+        } catch (err) {
+          console.warn('[Visor3DTab] no se pudo cargar la vista federada; se usará el archivo seleccionado:', err);
+        }
+      }
+
       // Camino rápido: si este archivo ya pasó por el backend y tiene
       // un .frag generado ahí (ifcFileId conocido), usar ESE — es
       // trabajo de conversión que ya está hecho, no tiene sentido
@@ -921,6 +1078,116 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     }
   };
 
+  const handleGuardarArchivo = () => {
+    if (panelStatus === 'processing') return;
+    if (currentFileId) {
+      alert('Este archivo ya está guardado en All-BIM.');
+      return;
+    }
+    if (!ifcFile) {
+      alert('Primero carga un archivo IFC para guardarlo en All-BIM.');
+      return;
+    }
+    setDocumentMode('version');
+    setSelectedDocumentId(null);
+    setDocumentSearch('');
+    setFileAwaitingContext(ifcFile);
+    setShowDocumentModal(true);
+  };
+
+  // "Sincronizar" vuelve a procesar los IFC que ya están guardados en el
+  // proyecto y recarga tanto el modelo como los metrados. No existe una
+  // conexión directa con Revit desde el navegador: si la exportación cambió
+  // en Revit, primero debe cargarse el nuevo IFC con "Cambiar IFC". Para un
+  // IFC guardado, esta acción sí actualiza la representación procesada y la
+  // tabla sin obligar al usuario a salir del visor.
+  const handleSynchronize = async () => {
+    if (syncingIfc || panelStatus === 'processing') return;
+
+    const loadedSourceIds = federatedIfcFileIds.length > 1
+      ? federatedIfcFileIds
+      : currentFileId
+        ? [currentFileId]
+        : [];
+
+    if (loadedSourceIds.length === 0) {
+      alert('Este IFC todavía no está guardado en All-BIM. Selecciona la nueva exportación de Revit con “Cambiar IFC”.');
+      openLocalPicker();
+      return;
+    }
+
+    const confirmed = window.confirm(
+      loadedSourceIds.length > 1
+        ? `Se sincronizarán ${loadedSourceIds.length} exportaciones IFC y se actualizarán sus metrados. Puede tardar varios minutos. ¿Continuar?`
+        : 'Se sincronizará la exportación IFC y se actualizarán sus metrados. Puede tardar varios minutos. ¿Continuar?'
+    );
+    if (!confirmed) return;
+
+    setSyncingIfc(true);
+    setPanelStatus('processing');
+    setPanelErrorMessage(null);
+    setIfcLoading(true);
+
+    try {
+      // Se procesan uno por uno para no saturar el worker del backend cuando
+      // el visor está mostrando un federado con varios archivos.
+      for (const fileId of loadedSourceIds) {
+        await processExistingIfcFile(projectId, fileId, true);
+        const final = await pollIfcProcessStatus(fileId);
+        if (final.status === 'error') {
+          throw new Error(final.error_message || `No se pudo sincronizar el IFC ${fileId}.`);
+        }
+      }
+
+      // El backend conserva los mismos IDs al reprocesar, pero volvemos a
+      // consultar la lista vigente para cargar el contenido y metadatos más
+      // recientes, incluyendo todos los IFC que forman el federado.
+      const currentFiles = await listProjectIfcFiles(projectId, true, true);
+      const sourceFiles = currentFiles.filter((file) =>
+        file.specialty_code?.toLowerCase() !== 'federado'
+        && file.specialty_name?.toLowerCase() !== 'federado'
+      );
+      const filesToReload = sourceFiles.filter((file) => loadedSourceIds.includes(file.file_id));
+
+      if (filesToReload.length === 0) {
+        throw new Error('La sincronización terminó, pero no se encontraron los IFC actualizados para recargar.');
+      }
+
+      const buffers = await Promise.all(
+        filesToReload.map((file) => getFileContentArrayBuffer(file.file_id)),
+      );
+      const firstFile = filesToReload[0];
+      loadBufferIntoViewer(
+        buffers[0],
+        new File([buffers[0]], firstFile.name, { type: firstFile.mime_type }),
+        firstFile.file_id,
+        {
+          federateCurrentFiles: false,
+          federatedBuffers: buffers.length > 1
+            ? filesToReload.map((file, index) => ({
+                fileId: file.file_id,
+                buffer: buffers[index],
+              }))
+            : undefined,
+          federatedFileNames: filesToReload.map((file) => file.name),
+        },
+      );
+      setCurrentFileId(firstFile.file_id);
+      setPanelStatus('done');
+      setPanelErrorMessage(null);
+      setPartidasRefreshKey((previous) => previous + 1);
+      alert(`Sincronización completada. Se actualizaron ${filesToReload.length} IFC${filesToReload.length === 1 ? '' : ' federados'} y sus metrados.`);
+    } catch (err: any) {
+      console.error('Error al sincronizar las exportaciones IFC:', err);
+      setPanelStatus('error');
+      setPanelErrorMessage(err.message || 'No se pudieron sincronizar las exportaciones IFC.');
+      setIfcLoading(false);
+      alert(err.message || 'No se pudieron sincronizar las exportaciones IFC.');
+    } finally {
+      setSyncingIfc(false);
+    }
+  };
+
   // "Reprocesar" (force=true) — el service ya lo soportaba, faltaba el
   // control en la UI. A diferencia de "Procesar archivo"/"Reintentar"
   // (que solo aplican si todavía no está en 'done'), esto vuelve a
@@ -953,7 +1220,22 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     setLoadedLoading(true);
     setLoadedError(null);
     try {
-      const processed = loadedTab === 'procesados';
+      if (loadedTab === 'federados') {
+        const currentFiles = await listProjectIfcFiles(projectId, true, true);
+        const sourceFiles = currentFiles.filter((file) =>
+          file.specialty_code?.toLowerCase() !== 'federado'
+          && file.specialty_name?.toLowerCase() !== 'federado'
+        );
+        const federatedSelection = buildFederatedSelection(projectId, sourceFiles);
+        setLoadedFiles(federatedSelection ? [federatedSelection] : []);
+        return;
+      }
+
+      const processed = loadedTab === 'procesados'
+        ? true
+        : loadedTab === 'no_procesados'
+          ? false
+          : undefined;
       const files = await listProjectIfcFiles(projectId, processed, onlyCurrentVersions);
       setLoadedFiles(files);
     } catch (err: any) {
@@ -986,8 +1268,48 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     const selected = loadedFiles.find((f) => f.file_id === selectedLoadedFileId);
     setApplyingSelection(true);
     try {
+      if (isFederatedSelection(selectedLoadedFileId)) {
+        const currentFiles = await listProjectIfcFiles(projectId, true, true);
+        const sourceFiles = currentFiles.filter((file) =>
+          file.specialty_code?.toLowerCase() !== 'federado'
+          && file.specialty_name?.toLowerCase() !== 'federado'
+        );
+        if (sourceFiles.length === 0) {
+          throw new Error('No hay archivos IFC procesados para crear el federado.');
+        }
+
+        const buffers = await Promise.all(
+          sourceFiles.map((file) => getFileContentArrayBuffer(file.file_id)),
+        );
+        const firstFile = sourceFiles[0];
+        loadBufferIntoViewer(
+          buffers[0],
+          new File([buffers[0]], firstFile.name, { type: firstFile.mime_type }),
+          undefined,
+          {
+            federateCurrentFiles: false,
+            federatedBuffers: sourceFiles.map((file, index) => ({
+              fileId: file.file_id,
+              buffer: buffers[index],
+            })),
+            federatedFileNames: sourceFiles.map((file) => file.name),
+          },
+        );
+        setCurrentFileId(firstFile.file_id);
+        setPanelStatus('done');
+        setPanelErrorMessage(null);
+        setActivePanelTab('resumen');
+        setShowLoadedModal(false);
+        return;
+      }
+
       const buffer = await getFileContentArrayBuffer(selectedLoadedFileId);
-      loadBufferIntoViewer(buffer, selected ? new File([buffer], selected.name, { type: selected.mime_type }) : null, selectedLoadedFileId);
+      loadBufferIntoViewer(
+        buffer,
+        selected ? new File([buffer], selected.name, { type: selected.mime_type }) : null,
+        selectedLoadedFileId,
+        { federateCurrentFiles: false },
+      );
 
       setCurrentFileId(selectedLoadedFileId);
       const initialStatus = ifcStatusToPanelStatus(selected?.ifc_status ?? null);
@@ -1019,6 +1341,8 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   const clearIFC = () => {
     setIfcFile(null);
     setIfcArrayBuffer(null);
+    setFederatedIfcBuffers([]);
+    setFederatedIfcFileIds([]);
     setFragmentsArrayBuffer(null);
     setIfcInfo(null);
     setCurrentFileId(null);
@@ -1040,12 +1364,39 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
     }
   };
 
-  const handleSelectAllInViewer = useCallback((expressIds: number[], globalIds?: (string | null)[]) => {
-    viewerRef.current?.isolateElementsByIds(expressIds, globalIds);
+  const handleSelectAllInViewer = useCallback((
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    sourceFileIds?: (string | null)[],
+  ) => {
+    if (expressIds.length === 0) {
+      viewerRef.current?.clearIsolation();
+      viewerRef.current?.clearSelection();
+      return;
+    }
+    // El flujo de una partida debe conservar la UX del IFC individual:
+    // aislar el conjunto, resaltarlo y encuadrarlo. Antes solo se aplicaba
+    // la atenuación, por eso una partida como SUB ZAPATA parecía no estar
+    // seleccionada en el federado.
+    viewerRef.current?.selectGroupInViewer(
+      expressIds,
+      globalIds,
+      { focus: true, showPopup: false },
+      sourceFileIds,
+    );
   }, []);
 
-  const handleSelectGroupInViewer = useCallback((expressIds: number[], globalIds?: (string | null)[]) => {
-    viewerRef.current?.selectGroupInViewer(expressIds, globalIds);
+  const handleSelectGroupInViewer = useCallback((
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    options?: { focus?: boolean; showPopup?: boolean },
+    sourceFileIds?: (string | null)[],
+  ) => {
+    viewerRef.current?.selectGroupInViewer(expressIds, globalIds, options, sourceFileIds);
+  }, []);
+
+  const handleSelectVerificationRowInViewer = useCallback((expressIds: number[], globalIds: (string | null)[]) => {
+    viewerRef.current?.selectGroupInViewer(expressIds, globalIds, { focus: true, showPopup: true });
   }, []);
 
   // Botón "Partida" del popup Ocultar/Aislar/Cortar (IFCViewer.tsx) —
@@ -1055,23 +1406,30 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
   // onFocusPartidaHandled lo vuelve a null para que un segundo click en
   // el MISMO elemento (mismo partida_id) dispare el efecto de nuevo.
   const [focusPartida, setFocusPartida] = useState<{
-    partida_id: number; code: string; description: string; unit: string | null; expressId: number;
+    partida_id: number; code: string; description: string; unit: string | null; expressId: number; source_file_id?: string;
   } | null>(null);
 
-  const handleViewElementInMetrados = useCallback(async (expressId: number) => {
-    if (!currentFileId) return;
+  const handleViewElementInMetrados = useCallback(async (expressId: number, globalId?: string) => {
+    const sourceFileIds = federatedIfcFileIds.length > 0
+      ? federatedIfcFileIds
+      : currentFileId ? [currentFileId] : [];
+    if (sourceFileIds.length === 0) return;
     try {
-      const result = await getElementMetrado(currentFileId, expressId);
-      if (!result.partida) {
-        alert('Este elemento no está clasificado en ninguna partida.');
+      for (const sourceFileId of sourceFileIds) {
+        const result = await getElementMetrado(sourceFileId, expressId, globalId);
+        if (!result.partida) continue;
+        setActivePanel('metrados');
+        setFocusPartida({ ...result.partida, expressId, source_file_id: sourceFileId });
         return;
       }
-      setPanelOpen(true);
-      setFocusPartida({ ...result.partida, expressId });
+      if (!globalId) {
+        alert('Este elemento no está clasificado en ninguna partida.');
+      }
+      else alert('No se encontró la partida de este elemento en los IFC federados.');
     } catch (err: any) {
       alert(err.message || 'No se pudo buscar la partida de este elemento.');
     }
-  }, [currentFileId]);
+  }, [currentFileId, federatedIfcFileIds]);
 
   const EntryPopover: React.FC<{ align?: 'center' | 'up' }> = ({ align = 'center' }) => (
     <div
@@ -1128,21 +1486,27 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                   <p className="mt-4">Cargando archivo IFC...</p>
                 </div>
               </div>
-            ) : (ifcArrayBuffer || fragmentsArrayBuffer) ? (
+            ) : (ifcArrayBuffer || fragmentsArrayBuffer || federatedIfcBuffers.length > 0) ? (
               <IFCViewer
+                key={viewerSessionKey}
                 ref={viewerRef}
                 fileBuffer={ifcArrayBuffer}
-                fragmentsBuffer={fragmentsArrayBuffer}
+                fileBuffers={federatedIfcBuffers}
+                fragmentsBuffer={federatedIfcBuffers.length > 1 ? null : fragmentsArrayBuffer}
+                preserveIfcCoordinates={federatedIfcBuffers.length > 1}
                 projectId={projectId}
                 viewCubeRightOffset={panelOpen ? panelWidth : 0}
                 viewerLeftOffset={40}
                 viewCubeVisible={isActive}
                 isActive={isActive}
                 onViewElementInMetrados={handleViewElementInMetrados}
-                fileName={ifcFile?.name}
+                fileName={federatedIfcFileIds.length > 1 ? 'Federado' : ifcFile?.name}
+                sourceFileIds={federatedIfcFileIds}
                 versionHistory={currentDocumentVersions}
-                metradosOpen={panelOpen}
-                onToggleMetrados={() => setPanelOpen((prev) => !prev)}
+                metradosOpen={activePanel === 'metrados'}
+                onToggleMetrados={() => setActivePanel((current) => current === 'metrados' ? null : 'metrados')}
+                onOpenVerification={() => setActivePanel((current) => current === 'verification' ? null : 'verification')}
+                verificationOpen={verificationOpen}
               />
             ) : (
               <div className="relative z-10 text-center flex flex-col items-center gap-4 px-6">
@@ -1176,17 +1540,6 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             )}
           </div>
 
-          <button
-            onClick={() => setPanelOpen((prev) => !prev)}
-            className={`absolute top-1/2 -translate-y-1/2 z-[9600] w-6 h-16 flex items-center justify-center bg-white/95 hover:bg-white text-slate-600 rounded shadow-lg border border-r-0 border-slate-300/60 ${
-              isResizing ? '' : 'transition-[right] duration-300 ease-in-out'
-            }`}
-            style={{ right: panelOpen ? `${panelWidth}px` : '0' }}
-            title={panelOpen ? 'Ocultar panel' : 'Mostrar panel'}
-          >
-            {panelOpen ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-          </button>
-
           <div
             className={`absolute top-0 bottom-3 right-0 flex-shrink-0 flex flex-col p-5 text-slate-700 overflow-hidden bg-[#FFFFFF] shadow-2xl border-l border-slate-400/40 rounded z-[9500] max-w-[90cqw] ${
               panelOpen ? 'translate-x-0' : 'translate-x-full'
@@ -1201,6 +1554,17 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
               />
             )}
 
+            {verificationOpen ? (
+              <VerificacionElementosModal
+                projectId={projectId}
+                estadoElementos={estadoElementos}
+                onClose={() => setActivePanel(null)}
+                onConfigSaved={onVerificationConfigSaved}
+                onSelectInViewer={handleSelectVerificationRowInViewer}
+                inline
+              />
+            ) : (
+              <>
             <div className="flex-shrink-0">
               <div className="flex items-center flex-wrap gap-2.5 mb-3">
                 <h2 className="text-lg font-bold text-[#0056b3] tracking-tight flex-shrink-0">Metrados</h2>
@@ -1268,9 +1632,27 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                 <div className="min-w-0 flex-1">
                   {ifcFile ? (
                     <>
-                      <p className="text-[11px] font-semibold text-slate-700 truncate leading-tight">{ifcFile.name}</p>
+                      {federatedIfcInfos.length > 1 ? (
+                        <div className="space-y-0.5 min-w-0">
+                          {federatedIfcInfos.map(({ fileName }, index) => (
+                            <p
+                              key={`${fileName}-${index}`}
+                              className="text-[11px] font-semibold text-slate-700 truncate leading-tight"
+                              title={fileName}
+                            >
+                              {fileName}
+                            </p>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] font-semibold text-slate-700 truncate leading-tight" title={ifcFile.name}>
+                          {ifcFile.name}
+                        </p>
+                      )}
                       <p className="text-[9px] text-slate-500 leading-tight">
-                        {(ifcFile.size / 1024 / 1024).toFixed(2)} MB · Cargado
+                        {federatedIfcFileIds.length > 1
+                          ? `${federatedIfcFileIds.length} IFC federados · Metrados consolidados`
+                          : `${(ifcFile.size / 1024 / 1024).toFixed(2)} MB · Cargado`}
                       </p>
                     </>
                   ) : (
@@ -1295,7 +1677,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                 {infoPopoverOpen && ifcInfo && (
                   <div className="absolute top-full right-0 mt-1.5 z-50 w-72 bg-white rounded shadow-2xl border border-slate-200 p-3.5">
                     <div className="flex items-center justify-between mb-2.5">
-                      <p className="text-xs font-bold text-slate-700">Información del IFC</p>
+                      <p className="text-xs font-bold text-slate-700">
+                        {federatedIfcInfos.length > 1 ? 'Información del federado' : 'Información del IFC'}
+                      </p>
                       <button
                         onClick={() => setInfoPopoverOpen(false)}
                         className="text-slate-400 hover:text-slate-600"
@@ -1303,15 +1687,25 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                         <X size={13} />
                       </button>
                     </div>
-                    <div className="space-y-2.5 max-h-80 overflow-y-auto">
-                      <InfoRow label="Proyecto" value={ifcInfo.projectName} />
-                      <InfoRow label="Descripción" value={ifcInfo.projectDescription} />
-                      <InfoRow label="Nombre largo" value={ifcInfo.projectLongName} />
-                      <InfoRow label="Fecha de exportación" value={ifcInfo.timestamp} />
-                      <InfoRow label="Autor" value={ifcInfo.author} />
-                      <InfoRow label="Organización" value={ifcInfo.organization} />
-                      <InfoRow label="Software de origen" value={ifcInfo.originatingSystem} />
-                      <InfoRow label="Esquema IFC" value={ifcInfo.schema} />
+                    <div className="space-y-3 max-h-80 overflow-y-auto">
+                      {(federatedIfcInfos.length > 1
+                        ? federatedIfcInfos
+                        : [{ fileName: ifcFile?.name ?? 'IFC', info: ifcInfo }]
+                      ).map(({ fileName, info }, index) => (
+                        <div key={`${fileName}-${index}`} className="space-y-2.5 border-b border-slate-100 pb-3 last:border-b-0 last:pb-0">
+                          {federatedIfcInfos.length > 1 && (
+                            <p className="text-[10px] font-semibold text-[#0056b3] break-all">{fileName}</p>
+                          )}
+                          <InfoRow label="Proyecto" value={info.projectName} />
+                          <InfoRow label="Descripción" value={info.projectDescription} />
+                          <InfoRow label="Nombre largo" value={info.projectLongName} />
+                          <InfoRow label="Fecha de exportación" value={info.timestamp} />
+                          <InfoRow label="Autor" value={info.author} />
+                          <InfoRow label="Organización" value={info.organization} />
+                          <InfoRow label="Software de origen" value={info.originatingSystem} />
+                          <InfoRow label="Esquema IFC" value={info.schema} />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1319,7 +1713,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             </div>
 
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              {!ifcArrayBuffer && !fragmentsArrayBuffer ? (
+              {!ifcArrayBuffer && !fragmentsArrayBuffer && federatedIfcBuffers.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center gap-2 py-8">
                   <div className="w-12 h-12 rounded-full bg-slate-100/70 flex items-center justify-center">
                     <FileSearch size={22} className="text-slate-400" />
@@ -1375,8 +1769,9 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                 <div className="h-full min-h-0">
                   {currentFileId && (
                     <PartidasTree
-                      key={`${currentFileId}-${partidasRefreshKey}`}
+                      key={`${federatedIfcFileIds.join('-') || currentFileId}-${partidasRefreshKey}`}
                       ifcFileId={currentFileId}
+                      ifcFileIds={federatedIfcFileIds.length > 0 ? federatedIfcFileIds : [currentFileId]}
                       currentUserId={user?.id ?? undefined}
                       onSelectAllInViewer={handleSelectAllInViewer}
                       onSelectGroupInViewer={handleSelectGroupInViewer}
@@ -1389,6 +1784,8 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
               )}
             </div>
 
+              </>
+            )}
           </div>
 
           {/* Centrada en el área VISIBLE del visor, no en el ancho total del
@@ -1435,17 +1832,27 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
               </button>
             )}
 
+            <button
+              onClick={handleGuardarArchivo}
+              disabled={!ifcFile || panelStatus === 'processing'}
+              title={currentFileId ? 'Este archivo ya está guardado en All-BIM' : 'Guardar archivo en All-BIM'}
+              className="flex flex-col items-center gap-0.5 px-2 py-1 rounded text-gray-700 hover:bg-gray-100 hover:text-[#0056b3] transition-colors duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-700"
+            >
+              <Save size={14} />
+              <span className="text-[9px] font-medium whitespace-nowrap">Guardar archivo</span>
+            </button>
+
             <div className="w-px h-6 bg-gray-200 mx-0.5" />
 
             <div className="relative">
               <button
                 onClick={() => setSearchOpen((prev) => !prev)}
-                disabled={!ifcArrayBuffer && !fragmentsArrayBuffer}
+                disabled={!ifcArrayBuffer && !fragmentsArrayBuffer && federatedIfcBuffers.length === 0}
                 className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded transition-colors duration-200 ${
                   searchOpen
                     ? 'bg-[#0056b3] text-white'
                     : 'text-gray-700 hover:bg-gray-100 hover:text-[#0056b3]'
-                } ${!ifcArrayBuffer && !fragmentsArrayBuffer ? 'opacity-40 cursor-not-allowed' : ''}`}
+                } ${!ifcArrayBuffer && !fragmentsArrayBuffer && federatedIfcBuffers.length === 0 ? 'opacity-40 cursor-not-allowed' : ''}`}
               >
                 <Search size={14} />
                 <span className="text-[9px] font-medium whitespace-nowrap">Buscar ID</span>
@@ -1479,10 +1886,12 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
             <div className="w-px h-6 bg-gray-200 mx-0.5" />
 
             <button
-              onClick={() => alert('Sincronización con Revit: próximamente disponible.')}
-              className="flex flex-col items-center gap-0.5 px-2 py-1 rounded text-gray-700 hover:bg-gray-100 hover:text-[#0056b3] transition-colors duration-200"
+              onClick={handleSynchronize}
+              disabled={syncingIfc || panelStatus === 'processing'}
+              title={syncingIfc ? 'Sincronizando exportaciones IFC' : 'Reprocesar y recargar las exportaciones IFC guardadas'}
+              className="flex flex-col items-center gap-0.5 px-2 py-1 rounded text-gray-700 hover:bg-gray-100 hover:text-[#0056b3] transition-colors duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-700"
             >
-              <RefreshCw size={14} />
+              {syncingIfc ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               <span className="text-[9px] font-medium whitespace-nowrap">Sincronizar</span>
             </button>
 
@@ -2176,6 +2585,16 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
                   >
                     No procesados
                   </button>
+                  <button
+                    onClick={() => { setLoadedTab('federados'); setSelectedLoadedFileId(null); }}
+                    className={`px-3.5 py-1.5 rounded text-xs font-semibold border transition-colors ${
+                      loadedTab === 'federados'
+                        ? 'bg-[#0056b3] text-white border-[#0056b3]'
+                        : 'bg-white text-slate-600 border-gray-200 hover:border-gray-300'
+                    }`}
+                  >
+                    Federados
+                  </button>
                 </div>
 
                 <label className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
@@ -2282,6 +2701,7 @@ const Visor3DTab: React.FC<Visor3DTabProps> = ({ projectId, isActive = true }) =
         </div>,
         document.body 
       )}
+
     </div>
   );
 };

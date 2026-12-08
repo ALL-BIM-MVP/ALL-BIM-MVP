@@ -32,12 +32,25 @@ const SECTION_ICONS: Record<string, React.ReactNode> = {
   definidopor: <Link2 size={15} />,
 };
 
-const Row: React.FC<{ label: string; value: string }> = ({ label, value }) => (
+const Row: React.FC<{ label: string; value: string }> = ({ label, value: rawValue }) => {
+  const value = formatNumericValue(rawValue);
+  return (
   <div className="grid grid-cols-[minmax(0,1fr)_minmax(90px,1.15fr)] items-start gap-3 text-[11px] leading-4 px-1.5 py-1.5 border-b border-gray-50 last:border-b-0">
     <span className="text-gray-500 min-w-0 break-words border-r border-gray-200 pr-3" title={label}>{label}</span>
     <span className="text-[#0056b3] text-right min-w-0 break-words font-medium" title={value || undefined}>{value || '—'}</span>
   </div>
-);
+  );
+};
+
+const NUMERIC_VALUE_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+const formatNumericValue = (value: string): string => {
+  const trimmedValue = value.trim();
+  if (!NUMERIC_VALUE_PATTERN.test(trimmedValue)) return value;
+
+  const numericValue = Number(trimmedValue);
+  return Number.isFinite(numericValue) ? numericValue.toFixed(3) : value;
+};
 
 const formatVersionDate = (value: string | null | undefined): string => {
   if (!value) return 'No disponible';
@@ -66,9 +79,12 @@ const getHostId = (entity: SelectedEntity): string => {
 
   const hostPropertyNames = new Set([
     'hostid',
-    'elementid',
     'idhost',
     'idanfitrion',
+    'anfitrionid',
+    'iddeanfitrion',
+    'hostelementid',
+    'idhostelement',
     'idrevit',
     'revitid',
   ]);
@@ -82,9 +98,35 @@ const getHostId = (entity: SelectedEntity): string => {
     }
   }
 
-  // El exportador de Revit suele dejar el ElementId como último segmento
-  // numérico del nombre IFC: Familia:Tipo:9064933.
-  return entity.name.match(/(?:^|:)\s*(\d+)\s*$/)?.[1] || '';
+  const isReinforcingElement = /REINFORCING|REBAR|TENDON/i.test(entity.type);
+
+  // En el IFC de Revit usado por metrados, el identificador que aparece en
+  // la columna DESCRIPCIÓN se exporta como Tag de la barra. Es el mismo
+  // valor que aparece en el nombre antes del consecutivo `: 1`, `: 2`, etc.
+  // Para las barras, este Tag es el respaldo correcto cuando el exportador
+  // no crea una propiedad explícita HostId.
+  if (isReinforcingElement && entity.tag?.trim()) {
+    return entity.tag.trim();
+  }
+
+  // En los demás elementos, el exportador de Revit también suele colocar el
+  // ElementId del anfitrión en Tag. Solo aceptamos un Tag numérico para no
+  // mostrar etiquetas descriptivas que no sean IDs.
+  const tagValue = entity.tag?.trim() || '';
+  if (!isReinforcingElement && /^\d+$/.test(tagValue)) {
+    return tagValue;
+  }
+
+  // Para los demás elementos, Revit suele exportar el ElementId del anfitrión
+  // como el último segmento numérico del nombre IFC
+  // (por ejemplo `Familia:Tipo:9064933`). Este respaldo no se aplica al acero:
+  // en sus nombres el último número suele ser el consecutivo de la barra
+  // (por ejemplo `...:1346175: 1`), no el ID del elemento anfitrión.
+  if (!isReinforcingElement) {
+    return entity.name.match(/(?:^|[:\s])([0-9]+)\s*$/)?.[1] || '';
+  }
+
+  return '';
 };
 
 // Botón chiquito de copiar — usado en el header para GUID/ID interno
@@ -178,9 +220,8 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
 
   useEffect(() => {
-    // Al seleccionar un elemento nuevo, mostrar sus propiedades de inmediato
-    // para no obligar al usuario a pulsar "Ver detalles" cada vez.
-    setDetailsExpanded(Boolean(entity));
+    // Las propiedades deben permanecer contraídas al seleccionar elementos.
+    setDetailsExpanded(true);
   }, [entity?.expressId]);
 
   const toggle = (key: string) => {
@@ -245,6 +286,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 
   const categories = Array.from(grouped.keys());
   const hostId = entity ? getHostId(entity) : '';
+  const hostCategory = entity
+    ? elementParams.find((param) => /categor[ií]a\s+de\s+anfitri[oó]n|host\s+category/i.test(param.paramName))
+    : undefined;
+  const isReinforcingElement = Boolean(entity && /REINFORCING|REBAR|TENDON/i.test(entity.type));
+  const hostIdDisplay = hostId || (isReinforcingElement && hostCategory ? 'No informado en IFC' : '');
   const paramsMatching = (pattern: RegExp) => elementParams.filter((param) =>
     pattern.test(`${param.category} ${param.paramName}`),
   );
@@ -255,7 +301,13 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const geometryParams = paramsMatching(/geometr[ií]a|geometry|dimensi[oó]n|dimension|placement|posici[oó]n|position|offset|pendiente|slope/i);
   const historyParams = paramsMatching(/historial|history|versi[oó]n|version|revisi[oó]n|revision|creaci[oó]n|creation|modific|change|fase|phase|estado|state/i);
   const renderRows = (rows: { label: string; value: string }[]) => rows.length > 0
-    ? rows.map((row, index) => <Row key={`${row.label}-${index}`} label={row.label} value={row.value} />)
+    ? rows.map((row, index) => (
+      <Row
+        key={`${row.label}-${index}`}
+        label={row.label}
+        value={row.value}
+      />
+    ))
     : <p className="text-[11px] text-gray-400 py-1.5">No disponible</p>;
   const propertySetGroupName = (category: string, paramName: string) => {
     const normalizedCategory = category
@@ -295,10 +347,30 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     return aIndex - bIndex;
   });
   const propertySetSectionId = (groupName: string) => `property-set-${groupName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-')}`;
+  const allSectionKeys = [
+    'identificacion', 'datos-revit', 'cantidades', 'materiales', 'ubicacion', 'relaciones', 'geometria', 'historial', 'historial-versiones',
+    ...orderedPropertySetGroups.map(([groupName]) => propertySetSectionId(groupName)),
+  ];
+  const sectionKeySignature = allSectionKeys.join('|');
+
+  useEffect(() => {
+    if (!entity) return;
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      let changed = false;
+      for (const key of allSectionKeys) {
+        if (!next.has(key)) {
+          next.add(key);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [entity?.expressId, entity?.loadingDetails, sectionKeySignature]);
 
   if (!isOpen) return null;
 
-  const showSearchAndSections = !entity || detailsExpanded;
+  const showSearchAndSections = true;
 
   return (
     <div
@@ -327,7 +399,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             )}
             <p className="text-[11px] text-gray-400 flex items-center gap-1 min-w-0">
               <span className="text-gray-300 flex-shrink-0">ID anfitrión:</span>
-              <span className="font-mono truncate">{hostId || '—'}</span>
+              <span className="font-mono truncate">{hostIdDisplay || '—'}</span>
               {hostId && <CopyIdButton value={hostId} />}
             </p>
           </div>
@@ -357,15 +429,6 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         </div>
       </div>
 
-      {entity && (
-        <button
-          onClick={() => setDetailsExpanded((prev) => !prev)}
-          className="flex items-center justify-center gap-1.5 w-full px-4 py-2 text-xs font-medium text-[#0056b3] hover:bg-blue-50 transition-colors border-b border-gray-100 flex-shrink-0"
-        >
-          {detailsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          {detailsExpanded ? 'Ocultar detalles' : 'Ver detalles'}
-        </button>
-      )}
 
       {showSearchAndSections && (
         <div className="px-3 py-2.5 border-b border-gray-100 flex-shrink-0">
@@ -402,7 +465,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 <p className="text-[10px] text-gray-400">{formatTypeName(r.typeName)}</p>
                 {r.matches.slice(0, 2).map((m, i) => (
                   <p key={i} className="text-[10px] text-[#0056b3] mt-0.5 truncate" title={`${m.paramName}: ${m.paramValue}`}>
-                    {m.paramName}: {m.paramValue}
+                    {m.paramName}: {formatNumericValue(m.paramValue)}
                   </p>
                 ))}
               </button>
@@ -410,7 +473,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </>
         )}
 
-        {entity && detailsExpanded && (
+        {entity && (
           <>
             <SectionHeader id="identificacion" label="Identificación" count={6} collapsed={collapsed} onToggle={toggle} />
             {!collapsed.has('identificacion') && (
@@ -426,11 +489,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </div>
             )}
 
-            <SectionHeader id="datos-revit" label="Datos Revit" count={revitParams.length + (hostId ? 1 : 0)} collapsed={collapsed} onToggle={toggle} />
+            <SectionHeader id="datos-revit" label="Datos Revit" count={revitParams.length + (hostIdDisplay ? 1 : 0)} collapsed={collapsed} onToggle={toggle} />
             {!collapsed.has('datos-revit') && (
               <div className="px-4 pb-2">
                 {renderRows([
-                  ...(hostId ? [{ label: 'ID anfitrión', value: hostId }] : []),
+                  ...(hostIdDisplay ? [{ label: 'ID anfitrión', value: hostIdDisplay }] : []),
                   ...revitParams.map((param) => ({ label: param.paramName, value: param.paramValue })),
                 ])}
               </div>
@@ -542,7 +605,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </>
         )}
 
-        {false && entity && detailsExpanded && (
+        {false && entity && (
           <>
             <SectionHeader id="caracteristicas" label="Características" count={4} collapsed={collapsed} onToggle={toggle} />
             {!collapsed.has('caracteristicas') && (

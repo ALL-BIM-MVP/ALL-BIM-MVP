@@ -25,6 +25,12 @@ export const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(__dirname, "..",
 export const PUBLIC_UPLOADS_DIR = path.join(UPLOADS_DIR, "public");
 
 const MAX_FILE_SIZE_BYTES = 200 * 1024 * 1024;
+// Los IFC de metrados pueden ser considerablemente más grandes que los
+// documentos normales del proyecto. Se puede ajustar sin recompilar mediante
+// IFC_MAX_FILE_SIZE_MB; el valor por defecto cubre modelos grandes de hasta
+// 500 MB.
+const MAX_IFC_FILE_SIZE_BYTES =
+  (Number(process.env.IFC_MAX_FILE_SIZE_MB) || 500) * 1024 * 1024;
 
 const privateStorage = multer.diskStorage({
   destination: (req: Request, _file, cb) => {
@@ -43,6 +49,14 @@ const privateStorage = multer.diskStorage({
 export const uploadSingleFile = multer({
   storage: privateStorage,
   limits: { fileSize: MAX_FILE_SIZE_BYTES },
+}).single("file");
+
+// Carga directa al pipeline de metrados. Mantiene el límite general de
+// documentos separado para no convertir cualquier subida del proyecto en un
+// archivo de cientos de MB.
+export const uploadIfcFile = multer({
+  storage: privateStorage,
+  limits: { fileSize: MAX_IFC_FILE_SIZE_BYTES },
 }).single("file");
 
 // Mismo esquema de nombre de archivo, pero guarda directo bajo
@@ -102,7 +116,7 @@ const dryRunStorage = multer.diskStorage({
 
 export const uploadDryRunFile = multer({
   storage: dryRunStorage,
-  limits: { fileSize: MAX_FILE_SIZE_BYTES },
+  limits: { fileSize: MAX_IFC_FILE_SIZE_BYTES },
 }).single("file");
 
 // Modelo 3D (Almacén BIM, catálogo model_3d_assets) — DEL USUARIO que

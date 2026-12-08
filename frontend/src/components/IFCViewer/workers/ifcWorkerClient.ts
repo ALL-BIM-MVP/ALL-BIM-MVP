@@ -45,7 +45,7 @@ export class IfcWorkerClient {
       onDetailMesh?: (mesh: any) => void;
       onDetailDone?: () => void;
     },
-    options: { coordinateToOrigin?: boolean } = {},
+    options: { coordinateToOrigin?: boolean; sourceFileIds?: string[] } = {},
   ): Promise<void> {
     const reqId = this.nextReqId();
     return new Promise((resolve, reject) => {
@@ -74,6 +74,7 @@ export class IfcWorkerClient {
         reqId,
         buffers,
         coordinateToOrigin: options.coordinateToOrigin ?? true,
+        sourceFileIds: options.sourceFileIds ?? [],
       }, buffers);
     });
   }
@@ -132,6 +133,24 @@ export class IfcWorkerClient {
       };
       this.worker.addEventListener('message', handler);
       this.worker.postMessage({ cmd: 'checkLineExists', reqId, expressId });
+    });
+  }
+
+  resolveElementIds(
+    expressIds: number[],
+    globalIds?: (string | null)[],
+    sourceFileIds?: (string | null)[],
+  ): Promise<number[]> {
+    const reqId = this.nextReqId();
+    return new Promise((resolve) => {
+      const handler = (e: MessageEvent) => {
+        const msg = e.data;
+        if (msg.reqId !== reqId) return;
+        this.worker.removeEventListener('message', handler);
+        resolve(msg.renderIds ?? []);
+      };
+      this.worker.addEventListener('message', handler);
+      this.worker.postMessage({ cmd: 'resolveElementIds', reqId, expressIds, globalIds, sourceFileIds });
     });
   }
 

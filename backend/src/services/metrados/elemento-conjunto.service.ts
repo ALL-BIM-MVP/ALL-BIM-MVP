@@ -18,11 +18,30 @@ import { assertModulePermission } from "../project-access.service.js";
 
 const METRADOS_MODULE_CODE = "metrados";
 
-// Los 4 builtin, en un orden fijo estable — es el default con el que
+const ALB_CONSTRUCCION_PROPERTY = /^ALB-(PARTIDA|UNIDAD|DESCRIPCIONPARTIDA|RESPONSABLE)\d+$/i;
+
+// Los campos base que se ofrecen en la clave. El código de partida no
+// está acá: debe elegirse como propiedad del modelo 3D (por ejemplo
+// ALB-PARTIDA1 o ALB-PARTIDA2), no quedar fijado a mp.code.
+// Este es el default con el que
 // se crea todo proyecto nuevo (ver projects.service.ts), y también lo
 // que arma este service como red de seguridad si por lo que sea un
 // proyecto (viejo, de antes de esta funcionalidad) no tiene fila.
-const DEFAULT_BUILTIN_ORDER: ElementoConjuntoBuiltinField[] = ["file_name", "global_id", "tag", "partida_code"];
+const DEFAULT_BUILTIN_ORDER: ElementoConjuntoBuiltinField[] = ["file_name", "global_id", "tag"];
+
+// Configuraciones anteriores podían tener el builtin partida_code. Se
+// conserva en el contrato para no romper datos/API antiguos, pero se
+// deja fuera de la configuración efectiva y del reporte desde ahora.
+const withoutLegacyPartidaCode = (fields: ElementoConjuntoFieldRow[]): ElementoConjuntoFieldRow[] =>
+    fields
+        .filter((field) => !(field.field_type === "builtin" && field.builtin_field === "partida_code"))
+        .map((field, index) => ({ ...field, position: index + 1 }));
+
+const normalizarPropertySet = (propertySet: string | null | undefined, propertyName: string | null | undefined): string | null => {
+    if (propertyName && ALB_CONSTRUCCION_PROPERTY.test(propertyName.trim())) return "Construcción";
+    const value = propertySet?.trim();
+    return value || null;
+};
 
 const DEFAULT_FIELDS: ElementoConjuntoFieldRow[] = DEFAULT_BUILTIN_ORDER.map((builtin_field, i) => ({
     position: i + 1, field_type: "builtin", builtin_field, property_set: null, property_name: null,
@@ -53,7 +72,10 @@ export const getElementoConjuntoConfigService = async (
         [projectId]
     );
 
-    return { ...config, fields };
+    const normalizedFields = fields.map((field) => field.field_type === "property"
+        ? { ...field, property_set: normalizarPropertySet(field.property_set, field.property_name) }
+        : field);
+    return { ...config, fields: withoutLegacyPartidaCode(normalizedFields) };
 };
 
 export const upsertElementoConjuntoConfigService = async (
@@ -87,11 +109,12 @@ export const upsertElementoConjuntoConfigService = async (
                     [projectId, position, field.builtin_field]
                 );
             } else {
+                const propertySet = normalizarPropertySet(field.property_set, field.property_name);
                 await client.query(
                     `INSERT INTO elemento_conjunto_config_fields
                         (project_id, position, field_type, property_set, property_name)
                     VALUES ($1, $2, 'property', $3, $4)`,
-                    [projectId, position, field.property_set ?? null, field.property_name]
+                    [projectId, position, propertySet, field.property_name]
                 );
             }
         }
@@ -107,8 +130,8 @@ export const upsertElementoConjuntoConfigService = async (
     return getElementoConjuntoConfigService(user, { projectId });
 };
 
-// Catálogo para armar el selector en el frontend — los 4 builtin
-// (fijos) + el UNION de property_set/property_name que EXISTAN en
+// Catálogo para armar el selector en el frontend — los campos base
+// disponibles + el UNION de property_set/property_name que EXISTAN en
 // algún ifc_file vigente (is_current=true) del proyecto, sin importar
 // de qué documento/especialidad vengan.
 export const getAvailableElementoConjuntoFieldsService = async (
@@ -121,13 +144,19 @@ export const getAvailableElementoConjuntoFieldsService = async (
         builtin_field, label: ELEMENTO_CONJUNTO_BUILTIN_LABELS[builtin_field],
     }));
 
-    const { rows: ifc_properties } = await pool.query<{ property_set: string; property_name: string }>(
-        `SELECT DISTINCT p.property_set, p.property_name
+    const { rows: ifc_properties } = await pool.query<{ property_set: string | null; property_name: string }>(
+        `SELECT DISTINCT
+            CASE
+                WHEN UPPER(BTRIM(p.property_name)) ~ '^ALB-(PARTIDA|UNIDAD|DESCRIPCIONPARTIDA|RESPONSABLE)[0-9]+$'
+                    THEN 'Construcción'
+                ELSE NULLIF(BTRIM(p.property_set), '')
+            END AS property_set,
+            BTRIM(p.property_name) AS property_name
         FROM ifc_properties p
         JOIN ifc_files ifl ON ifl.ifc_file_id = p.ifc_file_id
         JOIN files fl ON fl.file_id = ifl.ifc_file_id
         WHERE fl.project_id = $1 AND ifl.is_current = true
-        ORDER BY p.property_set, p.property_name`,
+        ORDER BY property_set NULLS LAST, property_name`,
         [projectId]
     );
 

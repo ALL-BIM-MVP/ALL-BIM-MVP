@@ -8,6 +8,7 @@ import type { DecodedToken } from "../../models/auth.models.js";
 import type { ProjectIdParam } from "../../schemas/projects.schema.js";
 import {
     construirEstadoElementos,
+    evaluarCoherenciaElementos,
     type ElementoConjuntoRow, type EstadoElementosResult,
 } from "../../models/metrados/metrados-estado.models.js";
 import type { ElementoConjuntoFieldRow } from "../../models/metrados/elemento-conjunto.models.js";
@@ -23,6 +24,8 @@ const METRADOS_MODULE_CODE = "metrados";
 // element_id para poder ir a buscar valores de propiedad después.
 interface BaseElementRow {
     element_id: string;
+    ifc_file_id: number;
+    express_id: number;
     file_name: string;
     global_id: string | null;
     tag: string | null;
@@ -45,8 +48,8 @@ const BUILTIN_COLUMN: Record<string, keyof BaseElementRow> = {
 const resolvePropertyValues = async (
     projectId: number, propertySet: string | null, propertyName: string
 ): Promise<Map<string, string>> => {
-    const { rows } = await pool.query<{ element_id: string; value: string }>(
-        `SELECT DISTINCT ON (epv.element_id) epv.element_id, pv.value
+    const { rows } = await pool.query<{ element_id: string; value: string | null }>(
+        `SELECT DISTINCT ON (epv.element_id) epv.element_id, NULLIF(BTRIM(pv.value), '') AS value
         FROM ifc_element_property_values epv
         INNER JOIN ifc_property_values pv ON pv.value_id = epv.value_id AND pv.property_id = epv.property_id
         INNER JOIN ifc_properties ip ON ip.property_id = epv.property_id
@@ -54,14 +57,28 @@ const resolvePropertyValues = async (
         INNER JOIN ifc_files ifl ON ifl.ifc_file_id = el.ifc_file_id
         INNER JOIN files fl ON fl.file_id = ifl.ifc_file_id
         WHERE fl.project_id = $1 AND ifl.is_current = true
-            AND ip.property_name = $2
-            AND ($3::text IS NULL OR ip.property_set = $3)
-        ORDER BY epv.element_id, ip.property_set NULLS FIRST`,
+            AND UPPER(BTRIM(ip.property_name)) = UPPER(BTRIM($2))
+            AND (
+                $3::text IS NULL
+                OR BTRIM($3) = ''
+                OR UPPER(BTRIM(COALESCE(ip.property_set, ''))) = UPPER(BTRIM($3))
+                OR (
+                    UPPER(BTRIM($2)) ~ '^ALB-(PARTIDA|UNIDAD|DESCRIPCIONPARTIDA|RESPONSABLE)[0-9]+$'
+                    AND translate(UPPER(BTRIM($3)), 'ÁÉÍÓÚÜÑ', 'AEIOUUN') = 'CONSTRUCCION'
+                    AND (
+                        BTRIM(COALESCE(ip.property_set, '')) = ''
+                        OR translate(UPPER(BTRIM(ip.property_set)), 'ÁÉÍÓÚÜÑ', 'AEIOUUN') = 'CONSTRUCCION'
+                    )
+                )
+            )
+        ORDER BY epv.element_id, ip.property_set NULLS FIRST, ip.property_id`,
         [projectId, propertyName, propertySet]
     );
 
     const map = new Map<string, string>();
-    for (const row of rows) map.set(row.element_id, row.value);
+    for (const row of rows) {
+        if (row.value !== null) map.set(row.element_id, row.value);
+    }
     return map;
 };
 
@@ -89,6 +106,8 @@ export const getEstadoElementosService = async (
     const { rows: baseRows } = await pool.query<BaseElementRow>(
         `SELECT
             e.element_id,
+            e.ifc_file_id,
+            e.express_id::integer AS express_id,
             fl.name AS file_name,
             e.global_id,
             e.tag,
@@ -114,14 +133,24 @@ export const getEstadoElementosService = async (
     }
 
     const valueForField = (baseRow: BaseElementRow, field: ElementoConjuntoFieldRow, index: number): string | null => {
-        if (field.field_type === "builtin") return baseRow[BUILTIN_COLUMN[field.builtin_field!]!] ?? null;
+        if (field.field_type === "builtin") {
+            const value = baseRow[BUILTIN_COLUMN[field.builtin_field!]!];
+            return value === null || value === undefined ? null : String(value);
+        }
         return propertyValuesByField.get(index)?.get(baseRow.element_id) ?? null;
     };
 
-    const rows: ElementoConjuntoRow[] = baseRows.map((baseRow) => ({
-        element_id: baseRow.element_id,
-        values: fields.map((field, i) => valueForField(baseRow, field, i)),
-    }));
+    const rows: ElementoConjuntoRow[] = baseRows.map((baseRow) => {
+        const values = fields.map((field, i) => valueForField(baseRow, field, i));
+        return {
+            element_id: baseRow.element_id,
+            ifc_file_id: baseRow.ifc_file_id,
+            express_id: baseRow.express_id,
+            global_id: baseRow.global_id,
+            values,
+            coherencia: evaluarCoherenciaElementos(fields, values),
+        };
+    });
 
     return construirEstadoElementos(projectId, fields, rows);
 };

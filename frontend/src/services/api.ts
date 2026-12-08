@@ -8,7 +8,9 @@ export const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 // requests normales; 5min para subir/bajar archivos (pueden ser
 // varios MB, no hay que cortarlos con el mismo límite).
 const DEFAULT_TIMEOUT_MS = 30_000;
-const FILE_TIMEOUT_MS = 5 * 60_000;
+// Los IFC de metrados pueden pesar varios cientos de MB; cinco minutos no
+// alcanza necesariamente para subirlos en una red de oficina.
+const FILE_TIMEOUT_MS = 15 * 60_000;
 
 const fetchWithTimeout = async (url: string, options: RequestInit, timeoutMs: number): Promise<Response> => {
   const controller = new AbortController();

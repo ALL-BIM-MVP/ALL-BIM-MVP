@@ -40,6 +40,9 @@ export type LevelGroup = TypeGroup;
 
 export type ViewPreset =
   | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
+  | 'top-front' | 'top-back' | 'top-left' | 'top-right'
+  | 'bottom-front' | 'bottom-back' | 'bottom-left' | 'bottom-right'
+  | 'front-left' | 'front-right' | 'back-left' | 'back-right'
   | 'top-front-right' | 'top-front-left' | 'top-back-right' | 'top-back-left'
   | 'bottom-front-right' | 'bottom-front-left' | 'bottom-back-right' | 'bottom-back-left';
 

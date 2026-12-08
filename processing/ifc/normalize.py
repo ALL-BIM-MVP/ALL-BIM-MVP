@@ -118,11 +118,17 @@ def normalizar(elementos, norma_index, schema_version):
                 "level_name": elem["storey"],
                 "space_name": elem["space"],
             })
-            for prop_name, prop_value in elem["propiedades"].items():
+            for prop_key, prop_value in elem["propiedades"].items():
+                # Las versiones nuevas conservan el Property Set como parte
+                # de la clave; se acepta tambiÃ©n el formato antiguo.
+                if "::" in prop_key:
+                    property_set, prop_name = prop_key.split("::", 1)
+                else:
+                    property_set, prop_name = "", prop_key
                 val_str = str(prop_value)
-                property_definitions.add(("", prop_name))
-                property_values.add(("", prop_name, val_str))
-                element_property_map.setdefault(express_id, set()).add(("", prop_name, val_str))
+                property_definitions.add((property_set, prop_name))
+                property_values.add((property_set, prop_name, val_str))
+                element_property_map.setdefault(express_id, set()).add((property_set, prop_name, val_str))
 
         if elem["tipo"] == "partida":
             tup_base = (

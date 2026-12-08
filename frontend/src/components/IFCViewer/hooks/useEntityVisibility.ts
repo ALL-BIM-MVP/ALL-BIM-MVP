@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import type { TypeGroup, LevelGroup } from '../types';
 
 type IsolationTarget =
@@ -20,6 +20,11 @@ export function useEntityVisibility(
   const [isolation, setIsolation] = useState<IsolationTarget>(null);
   const [selectedTypes, setSelectedTypes] = useState<Set<string>>(new Set());
   const [selectedLevels, setSelectedLevels] = useState<Set<string>>(new Set());
+  const [webIfcIsolationPaused, setWebIfcIsolationPaused] = useState(false);
+  const webIfcIsolationPausedRef = useRef(false);
+  useEffect(() => {
+    webIfcIsolationPausedRef.current = webIfcIsolationPaused;
+  }, [webIfcIsolationPaused]);
 
   useEffect(() => {
     rendererRef.current?.applyPanelCompensation?.(panelOffsetPx);
@@ -29,7 +34,8 @@ export function useEntityVisibility(
   const applyVisibility = useCallback((
     hiddenTypesArg: Set<string>,
     hiddenElementIdsArg: Set<number>,
-    isolationArg: IsolationTarget
+    isolationArg: IsolationTarget,
+    isolationPausedArg = webIfcIsolationPausedRef.current,
   ) => {
     const renderer = rendererRef.current;
     if (!renderer) return;
@@ -55,7 +61,21 @@ export function useEntityVisibility(
     } else if (isolationArg?.kind === 'elements') {
       isolatedIds = new Set(isolationArg.value);
     }
-    renderer.setIsolatedEntities?.(isolatedIds);
+
+    // El visor federado usa web-ifc. Conservamos la UX de los dos ojos del
+    // visor de Fragments: primero atenuamos lo que queda fuera del filtro y,
+    // al pulsar el ojo blanco, ocultamos definitivamente lo atenuado. Así la
+    // partida filtrada sigue siendo visible y nunca se confunde una lista de
+    // IDs vacía con "ocultar todo".
+    if (isolatedIds && isolatedIds.size > 0) {
+      const allIds = renderer.getRenderableIds?.() ?? typeGroups.flatMap((group) => group.ids);
+      const ghostedIds = new Set(allIds.filter((id) => !isolatedIds.has(id)));
+      renderer.setGhostedEntities?.(isolationPausedArg ? new Set() : ghostedIds);
+      renderer.setIsolatedEntities?.(isolationPausedArg ? isolatedIds : null);
+    } else {
+      renderer.setGhostedEntities?.(new Set());
+      renderer.setIsolatedEntities?.(null);
+    }
 
     const hiddenIds = new Set<number>(hiddenElementIdsArg);
     typeGroups.forEach((g) => {
@@ -83,8 +103,9 @@ export function useEntityVisibility(
 
     setSelectedTypes(new Set());
     setSelectedLevels(new Set());
+    setWebIfcIsolationPaused(false);
     setIsolation(nextIsolation);
-    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation);
+    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation, false);
   }, [hiddenTypes, hiddenElementIds, isolation, applyVisibility]);
 
   const toggleSelectType = useCallback((type: string) => {
@@ -97,8 +118,9 @@ export function useEntityVisibility(
 
     setSelectedLevels(new Set());
     setSelectedTypes(next);
+    setWebIfcIsolationPaused(false);
     setIsolation(nextIsolation);
-    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation);
+    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation, false);
   }, [selectedTypes, hiddenTypes, hiddenElementIds, applyVisibility]);
 
   const toggleSelectLevel = useCallback((level: string) => {
@@ -111,20 +133,23 @@ export function useEntityVisibility(
 
     setSelectedTypes(new Set());
     setSelectedLevels(next);
+    setWebIfcIsolationPaused(false);
     setIsolation(nextIsolation);
-    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation);
+    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation, false);
   }, [selectedLevels, hiddenTypes, hiddenElementIds, applyVisibility]);
 
   const clearSelectedLevels = useCallback(() => {
     setSelectedLevels(new Set());
     setIsolation(null);
-    applyVisibility(hiddenTypes, hiddenElementIds, null);
+    setWebIfcIsolationPaused(false);
+    applyVisibility(hiddenTypes, hiddenElementIds, null, false);
   }, [hiddenTypes, hiddenElementIds, applyVisibility]);
 
   const clearSelectedTypes = useCallback(() => {
     setSelectedTypes(new Set());
     setIsolation(null);
-    applyVisibility(hiddenTypes, hiddenElementIds, null);
+    setWebIfcIsolationPaused(false);
+    applyVisibility(hiddenTypes, hiddenElementIds, null, false);
   }, [hiddenTypes, hiddenElementIds, applyVisibility]);
 
   const hideElementById = useCallback((id: number) => {
@@ -149,8 +174,9 @@ export function useEntityVisibility(
 
     setSelectedTypes(new Set());
     setSelectedLevels(new Set());
+    setWebIfcIsolationPaused(false);
     setIsolation(nextIsolation);
-    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation);
+    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation, false);
   }, [hiddenTypes, hiddenElementIds, isolation, applyVisibility]);
 
   const isolateElementsByIds = useCallback((ids: number[]) => {
@@ -158,8 +184,9 @@ export function useEntityVisibility(
 
     setSelectedTypes(new Set());
     setSelectedLevels(new Set());
+    setWebIfcIsolationPaused(false);
     setIsolation(nextIsolation);
-    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation);
+    applyVisibility(hiddenTypes, hiddenElementIds, nextIsolation, false);
     
     if (ids.length > 0) {
       rendererRef.current?.flyToElements?.(ids, panelOffsetPx);
@@ -169,9 +196,17 @@ export function useEntityVisibility(
   const clearIsolation = useCallback(() => {
     setSelectedTypes(new Set());
     setSelectedLevels(new Set());
+    setWebIfcIsolationPaused(false);
     setIsolation(null);
-    applyVisibility(hiddenTypes, hiddenElementIds, null);
+    applyVisibility(hiddenTypes, hiddenElementIds, null, false);
   }, [hiddenTypes, hiddenElementIds, applyVisibility]);
+
+  const toggleWebIfcIsolationPause = useCallback(() => {
+    const nextPaused = !webIfcIsolationPausedRef.current;
+    webIfcIsolationPausedRef.current = nextPaused;
+    setWebIfcIsolationPaused(nextPaused);
+    applyVisibility(hiddenTypes, hiddenElementIds, isolation, nextPaused);
+  }, [hiddenTypes, hiddenElementIds, isolation, applyVisibility]);
 
   const clearAllHidden = useCallback(() => {
     setHiddenTypes(new Set());
@@ -182,10 +217,11 @@ export function useEntityVisibility(
   const clearAll = useCallback(() => {
     setSelectedTypes(new Set());
     setSelectedLevels(new Set());
+    setWebIfcIsolationPaused(false);
     setIsolation(null);
     setHiddenTypes(new Set());
     setHiddenElementIds(new Set());
-    applyVisibility(new Set(), new Set(), null);
+    applyVisibility(new Set(), new Set(), null, false);
   }, [applyVisibility]);
 
   return {
@@ -194,6 +230,9 @@ export function useEntityVisibility(
     isolatedElementId: isolation?.kind === 'element' ? isolation.value : null,
     isolatedElementIds: isolation?.kind === 'elements' ? isolation.value : null,
     hiddenElementIds,
+    webIfcIsolationActive: isolation !== null,
+    webIfcIsolationPaused,
+    toggleWebIfcIsolationPause,
     selectedTypes,
     toggleSelectType,
     clearSelectedTypes,
