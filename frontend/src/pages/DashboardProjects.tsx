@@ -432,7 +432,12 @@ const DashboardProjectsInner: React.FC = () => {
           className="fixed left-0 right-0 bottom-0 top-14 z-0"
           style={{ display: activeTab === 'visor3d' ? 'block' : 'none' }}
         >
-          <Visor3DTab projectId={project?.project_id || 0} isActive={activeTab === 'visor3d'} />
+          <Visor3DTab
+            projectId={project?.project_id || 0}
+            isActive={activeTab === 'visor3d'}
+            estadoElementos={estadoElementos}
+            onVerificationConfigSaved={refreshEstadoElementos}
+          />
         </div>
       )}
 

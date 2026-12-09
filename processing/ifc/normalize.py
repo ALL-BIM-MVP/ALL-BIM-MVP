@@ -119,11 +119,15 @@ def normalizar(elementos, norma_index, schema_version, incluir_propiedades=True)
                 "space_name": elem["space"],
             })
             if incluir_propiedades:
-                for prop_name, prop_value in elem["propiedades"].items():
+                for prop_key, prop_value in elem["propiedades"].items():
+                    if "::" in prop_key:
+                        property_set, prop_name = prop_key.split("::", 1)
+                    else:
+                        property_set, prop_name = "", prop_key
                     val_str = str(prop_value)
-                    property_definitions.add(("", prop_name))
-                    property_values.add(("", prop_name, val_str))
-                    element_property_map.setdefault(express_id, set()).add(("", prop_name, val_str))
+                    property_definitions.add((property_set, prop_name))
+                    property_values.add((property_set, prop_name, val_str))
+                    element_property_map.setdefault(express_id, set()).add((property_set, prop_name, val_str))
 
         if elem["tipo"] == "partida":
             tup_base = (
@@ -222,8 +226,8 @@ def normalizar(elementos, norma_index, schema_version, incluir_propiedades=True)
     }
 
 
-def normalizar_propiedades(model, schema_version, property_prefix=None):
-    """Arma el resultado liviano de propiedades sin clasificar ni calcular geometría."""
+def normalizar_propiedades(model, schema_version):
+    """Arma el resultado liviano de propiedades, conservando todos los Property Sets."""
     elements = []
     definitions = set()
     values = set()
@@ -244,13 +248,17 @@ def normalizar_propiedades(model, schema_version, property_prefix=None):
             "space_name": None,
         })
 
-        for property_name, property_value in extraer_propiedades_single_value(el, property_prefix).items():
+        for property_key, property_value in extraer_propiedades_single_value(el).items():
+            if "::" in property_key:
+                property_set, property_name = property_key.split("::", 1)
+            else:
+                property_set, property_name = "", property_key
             value = str(property_value)
-            definitions.add(("", property_name))
-            values.add(("", property_name, value))
+            definitions.add((property_set, property_name))
+            values.add((property_set, property_name, value))
             relations.append({
                 "express_id": express_id,
-                "property_set": "",
+                "property_set": property_set,
                 "property_name": property_name,
                 "value": value,
             })

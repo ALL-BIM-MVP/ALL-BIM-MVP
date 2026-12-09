@@ -77,6 +77,10 @@ export function useCameraControls(params: UseCameraControlsParams) {
     let isPanning = false;
     let lastX = 0, lastY = 0, downX = 0, downY = 0;
     let wheelEndTimeout: number | null = null;
+    const touchPointers = new Map<number, { x: number; y: number }>();
+    let previousPinchDistance = 0;
+    let previousPinchCenter = { x: 0, y: 0 };
+    let touchMoved = false;
 
     let proximityBusy = false;
     const proximityRef = { current: Infinity };
@@ -247,12 +251,130 @@ export function useCameraControls(params: UseCameraControlsParams) {
 
     const handleContextMenu = (e: MouseEvent) => e.preventDefault();
 
+    // Controles táctiles para tablets y teléfonos:
+    // - un dedo: orbitar;
+    // - dos dedos: desplazar y pellizcar para zoom;
+    // - toque corto: seleccionar el elemento bajo el dedo.
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      e.preventDefault();
+      touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* no disponible en algunos navegadores */ }
+
+      if (touchPointers.size === 1) {
+        downX = lastX = e.clientX;
+        downY = lastY = e.clientY;
+        touchMoved = false;
+        onZoom?.();
+        updateProximity();
+      } else {
+        touchMoved = true;
+        const points = [...touchPointers.values()];
+        previousPinchDistance = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+        previousPinchCenter = {
+          x: (points[0].x + points[1].x) / 2,
+          y: (points[0].y + points[1].y) / 2,
+        };
+        onZoom?.();
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || !touchPointers.has(e.pointerId)) return;
+      e.preventDefault();
+      touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (touchPointers.size >= 2) {
+        const points = [...touchPointers.values()];
+        const distance = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+        const center = {
+          x: (points[0].x + points[1].x) / 2,
+          y: (points[0].y + points[1].y) / 2,
+        };
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / Math.max(1, rect.width);
+        const scaleY = canvas.height / Math.max(1, rect.height);
+        const panX = (center.x - previousPinchCenter.x) * scaleX;
+        const panY = (center.y - previousPinchCenter.y) * scaleY;
+        if (Math.abs(panX) > 0.01 || Math.abs(panY) > 0.01) {
+          camera.pan(panX, panY, proximityRef.current);
+        }
+        if (previousPinchDistance > 0 && distance > 0) {
+          camera.zoom((previousPinchDistance - distance) * 1.8, center.x - rect.left, center.y - rect.top, rect.width, rect.height, proximityRef.current);
+        }
+        previousPinchDistance = distance;
+        previousPinchCenter = center;
+        touchMoved = true;
+        updateProximity();
+        return;
+      }
+
+      const deltaX = e.clientX - lastX;
+      const deltaY = e.clientY - lastY;
+      if (Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) > 5) touchMoved = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      camera.orbit(deltaX, deltaY, proximityRef.current);
+      updateProximity();
+    };
+
+    const handlePointerUp = async (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || !touchPointers.has(e.pointerId)) return;
+      e.preventDefault();
+      const wasTap = touchPointers.size === 1 && !touchMoved;
+      touchPointers.delete(e.pointerId);
+      try { canvas.releasePointerCapture(e.pointerId); } catch { /* ya liberado */ }
+
+      if (touchPointers.size > 0) {
+        const points = [...touchPointers.values()];
+        if (points.length >= 2) {
+          previousPinchDistance = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+          previousPinchCenter = {
+            x: (points[0].x + points[1].x) / 2,
+            y: (points[0].y + points[1].y) / 2,
+          };
+        }
+        return;
+      }
+
+      if (wasTap && renderer.pick) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / Math.max(1, rect.width);
+        const scaleY = canvas.height / Math.max(1, rect.height);
+        try {
+          const hit = await renderer.pick((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
+          onPick(hit ? hit.expressId : null, hit?.point);
+        } catch (err) {
+          console.warn('Error en selección táctil:', err);
+        }
+      }
+      onZoomEnd?.();
+      previousPinchDistance = 0;
+      touchMoved = false;
+    };
+
+    const handlePointerCancel = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      touchPointers.delete(e.pointerId);
+      if (touchPointers.size === 0) {
+        previousPinchDistance = 0;
+        touchMoved = false;
+        onZoomEnd?.();
+      }
+    };
+
     canvas.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     canvas.addEventListener('mouseleave', handleMouseLeave);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
     canvas.addEventListener('contextmenu', handleContextMenu);
+    canvas.addEventListener('pointerdown', handlePointerDown, { passive: false });
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
+    window.addEventListener('pointerup', handlePointerUp, { passive: false });
+    window.addEventListener('pointercancel', handlePointerCancel, { passive: false });
+    const previousTouchAction = canvas.style.touchAction;
+    canvas.style.touchAction = 'none';
     canvas.style.cursor = 'grab';
 
     return () => {
@@ -263,6 +385,11 @@ export function useCameraControls(params: UseCameraControlsParams) {
       canvas.removeEventListener('mouseleave', handleMouseLeave);
       canvas.removeEventListener('wheel', handleWheel);
       canvas.removeEventListener('contextmenu', handleContextMenu);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+      canvas.style.touchAction = previousTouchAction;
     };
   }, [
     ready,

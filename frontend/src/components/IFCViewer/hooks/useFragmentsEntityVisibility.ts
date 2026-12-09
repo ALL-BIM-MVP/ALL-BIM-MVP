@@ -4,10 +4,12 @@ import * as THREE from 'three';
 import type { TypeGroup, LevelGroup } from '../types';
 
 
+const GHOST_CONTEXT_OPACITY = 0.12;
+
 const GHOST_MATERIAL = {
   color: new THREE.Color(0x9ca3af),
   renderedFaces: 1, // RenderedFaces.TWO — mismo criterio que HIGHLIGHT_MATERIAL
-  opacity: 0.06,
+  opacity: GHOST_CONTEXT_OPACITY,
   transparent: true,
 } as const;
 
@@ -33,7 +35,10 @@ export async function resolveFragmentsLocalIds(
   if (guids.length === 0) return expressIds;
   try {
     const localIds = await model.getLocalIdsByGuids(guids);
-    return localIds.filter((id: number | null): id is number => id != null);
+    const resolvedIds = localIds.filter((id: number | null): id is number => id != null);
+    // Si el GUID no pertenece al Fragments actualmente cargado, conserva
+    // el camino por expressId para IFC pequeños o conversiones antiguas.
+    return resolvedIds.length > 0 ? resolvedIds : expressIds;
   } catch (err) {
     console.warn('[useFragmentsEntityVisibility] error al traducir global_id a localId de Fragments:', err);
     return expressIds;

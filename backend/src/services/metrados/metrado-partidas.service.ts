@@ -183,12 +183,24 @@ export const getPartidaElementsService = async (
 // que el frontend llama aparte si el usuario pide ver la partida
 // completa — ver mejoras-backend-post-auditoria.md, punto 1).
 export const getElementMetradoService = async (
-    user : DecodedToken, { ifcFileId, expressId } : ElementMetradoParam
+    user : DecodedToken, { ifcFileId, expressId } : ElementMetradoParam, globalId?: string
 ) : Promise<ElementMetradoResult> => {
 
     await assertIfcFileAccess(ifcFileId, user.user_id);
 
-    const result = await pool.query<ElementMetradoRow>(
+    const result = globalId
+      ? await pool.query<ElementMetradoRow>(
+        `SELECT e.express_id, e.tag,
+            mp.partida_id, mp.code, mp.description, mp.unit,
+            me.length, me.run_length, me.width, me.height, me.diameter, me.quantity, me.area, me.volume, me.weight,
+            me.origen_metrado
+        FROM ifc_elements e
+        LEFT JOIN metrado_elements me ON me.element_id = e.element_id
+        LEFT JOIN metrado_partidas mp ON mp.partida_id = me.partida_id
+        WHERE e.ifc_file_id = $1 AND e.global_id = $2`,
+        [ifcFileId, globalId]
+      )
+      : await pool.query<ElementMetradoRow>(
         `SELECT e.express_id, e.tag,
             mp.partida_id, mp.code, mp.description, mp.unit,
             me.length, me.run_length, me.width, me.height, me.diameter, me.quantity, me.area, me.volume, me.weight,
@@ -198,7 +210,7 @@ export const getElementMetradoService = async (
         LEFT JOIN metrado_partidas mp ON mp.partida_id = me.partida_id
         WHERE e.ifc_file_id = $1 AND e.express_id = $2`,
         [ifcFileId, expressId]
-    );
+      );
 
     return transformElementMetrado(expressId, result.rows[0]);
 };

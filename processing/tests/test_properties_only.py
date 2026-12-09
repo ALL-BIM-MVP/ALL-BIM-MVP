@@ -1,6 +1,7 @@
 import unittest
 
-from processing.ifc.normalize import normalizar_propiedades
+from processing.ifc.extraction import extraer_metrados_revit_completo
+from processing.ifc.normalize import normalizar, normalizar_propiedades
 
 
 class FakeProperty:
@@ -13,8 +14,9 @@ class FakeProperty:
 
 
 class FakePropertySet:
-    def __init__(self, properties):
+    def __init__(self, properties, name):
         self.HasProperties = properties
+        self.Name = name
 
     def is_a(self, type_name):
         return type_name == "IfcPropertySet"
@@ -59,30 +61,41 @@ class FakeModel:
 
 
 class TestPropertiesOnlyNormalization(unittest.TestCase):
-    def test_extracts_only_prefixed_single_values_and_keeps_element_relation(self):
+    def test_keeps_all_properties_with_their_property_sets(self):
         product = FakeProduct(
             42,
-            [FakeRelationship(FakePropertySet([
-                FakeProperty("CSRT-CODIGO", "OE.1.1"),
-                FakeProperty("Area", 15),
-            ]))],
+            [
+                FakeRelationship(FakePropertySet([
+                    FakeProperty("CSRT-CODIGO", "OE.1.1"),
+                ], "Pset_Custom")),
+                FakeRelationship(FakePropertySet([
+                    FakeProperty("Area", 15),
+                ], "Pset_WallCommon")),
+            ],
         )
 
-        result = normalizar_propiedades(FakeModel([product]), "IFC4", "CSRT-")
+        result = normalizar_propiedades(FakeModel([product]), "IFC4")
 
         self.assertEqual(len(result["elements"]), 1)
         self.assertEqual(result["elements"][0]["express_id"], 42)
         self.assertEqual(result["properties"]["definitions"], [
-            {"property_set": "", "property_name": "CSRT-CODIGO"},
+            {"property_set": "Pset_Custom", "property_name": "CSRT-CODIGO"},
+            {"property_set": "Pset_WallCommon", "property_name": "AREA"},
         ])
         self.assertEqual(result["properties"]["values"], [
-            {"property_set": "", "property_name": "CSRT-CODIGO", "value": "OE.1.1"},
+            {"property_set": "Pset_Custom", "property_name": "CSRT-CODIGO", "value": "OE.1.1"},
+            {"property_set": "Pset_WallCommon", "property_name": "AREA", "value": "15"},
         ])
         self.assertEqual(result["properties"]["relations"], [{
             "express_id": 42,
-            "property_set": "",
+            "property_set": "Pset_Custom",
             "property_name": "CSRT-CODIGO",
             "value": "OE.1.1",
+        }, {
+            "express_id": 42,
+            "property_set": "Pset_WallCommon",
+            "property_name": "AREA",
+            "value": "15",
         }])
         self.assertEqual(result["partidas"], [])
         self.assertEqual(result["metrado_elements"], [])
@@ -90,14 +103,93 @@ class TestPropertiesOnlyNormalization(unittest.TestCase):
     def test_without_prefix_keeps_single_values(self):
         product = FakeProduct(
             7,
-            [FakeRelationship(FakePropertySet([FakeProperty("Area", 15)]))],
+            [FakeRelationship(FakePropertySet([FakeProperty("Area", 15)], "Pset_WallCommon"))],
         )
 
         result = normalizar_propiedades(FakeModel([product]), "IFC4")
 
         self.assertEqual(result["properties"]["definitions"], [
-            {"property_set": "", "property_name": "AREA"},
+            {"property_set": "Pset_WallCommon", "property_name": "AREA"},
         ])
+
+    def test_same_property_name_in_different_sets_is_not_collapsed(self):
+        product = FakeProduct(
+            43,
+            [
+                FakeRelationship(FakePropertySet([FakeProperty("FireRating", "A")], "Pset_WallCommon")),
+                FakeRelationship(FakePropertySet([FakeProperty("FireRating", "B")], "Pset_DoorCommon")),
+            ],
+        )
+
+        result = normalizar_propiedades(FakeModel([product]), "IFC4")
+
+        self.assertEqual(result["properties"]["definitions"], [
+            {"property_set": "Pset_DoorCommon", "property_name": "FIRERATING"},
+            {"property_set": "Pset_WallCommon", "property_name": "FIRERATING"},
+        ])
+
+
+class TestPropertyPrefixFallback(unittest.TestCase):
+    def test_prefix_limits_metrado_fallback_without_filtering_catalog_properties(self):
+        product = FakeProduct(
+            44,
+            [
+                FakeRelationship(FakePropertySet([
+                    FakeProperty("CSRT-CANTIDAD", 3),
+                ], "Pset_Custom")),
+                FakeRelationship(FakePropertySet([
+                    FakeProperty("Area", 15),
+                ], "Pset_WallCommon")),
+            ],
+        )
+
+        result = extraer_metrados_revit_completo(product, property_prefix="CSRT-")
+
+        self.assertEqual(result["propiedades"], {
+            "Pset_Custom::CSRT-CANTIDAD": 3,
+            "Pset_WallCommon::AREA": 15,
+        })
+        self.assertEqual(result["metrados_texto"]["count"], 3.0)
+        self.assertIsNone(result["metrados_texto"]["area"])
+
+
+class TestFullNormalization(unittest.TestCase):
+    def test_splits_property_set_from_full_processing_keys(self):
+        product = FakeProduct(45, [])
+        classified_element = {
+            "express_id": 45,
+            "el": product,
+            "tag": "123456",
+            "storey": None,
+            "space": None,
+            "propiedades": {"Pset_WallCommon::FIRERATING": "2h"},
+            "tipo": "partida",
+            "codigo_base": "C-01",
+            "codigo_reporte": "C-01",
+            "nombre_partida": "Muro",
+            "unidad": "m2",
+            "dimensiones": {},
+            "metrados": {
+                "lon": None,
+                "count": None,
+                "area": None,
+                "vol": None,
+                "weight": None,
+            },
+            "origen_metrado": None,
+        }
+
+        result = normalizar([classified_element], {}, "IFC4")
+
+        self.assertEqual(result["properties"]["definitions"], [
+            {"property_set": "Pset_WallCommon", "property_name": "FIRERATING"},
+        ])
+        self.assertEqual(result["properties"]["relations"], [{
+            "express_id": 45,
+            "property_set": "Pset_WallCommon",
+            "property_name": "FIRERATING",
+            "value": "2h",
+        }])
 
 
 if __name__ == "__main__":

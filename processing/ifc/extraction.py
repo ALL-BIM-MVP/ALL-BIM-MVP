@@ -185,6 +185,61 @@ def get_shape(el):
     return None
 
 
+def _volumen_componentes_escalera(el):
+    """Integra el volumen de los componentes geométricos de una escalera.
+
+    En varios IFC exportados desde Revit el ``IfcStair`` es solamente el
+    contenedor paramétrico: no tiene ``Representation`` propia. La geometría
+    real puede estar en hijos directos ``IfcStairFlight``/``IfcSlab`` o en un
+    ``IfcStair`` hijo anidado. Las barandas también pueden estar agregadas al
+    conjunto, pero no forman parte del volumen de concreto y se excluyen.
+    """
+    if not el.is_a("IfcStair"):
+        return None
+
+    volumen_total = 0.0
+    componentes = []
+    visitados = set()
+
+    def recolectar_componente(componente):
+        """Recorre la descomposición hasta llegar a sólidos medibles."""
+        if componente.id() in visitados or componente.is_a("IfcRailing"):
+            return
+        visitados.add(componente.id())
+
+        hijos = [
+            hijo
+            for relacion_hija in getattr(componente, "IsDecomposedBy", [])
+            for hijo in getattr(relacion_hija, "RelatedObjects", [])
+            if not hijo.is_a("IfcRailing")
+        ]
+        if hijos:
+            for hijo in hijos:
+                recolectar_componente(hijo)
+            return
+
+        if (
+            componente.is_a("IfcStairFlight")
+            or componente.is_a("IfcSlab")
+            or componente.is_a("IfcStair")
+        ):
+            componentes.append(componente)
+
+    for relacion in getattr(el, "IsDecomposedBy", []):
+        for componente in getattr(relacion, "RelatedObjects", []):
+            recolectar_componente(componente)
+
+    for componente in componentes:
+        shape = get_shape(componente)
+        if shape is None:
+            continue
+        vertices, triangulos, _, _ = triangulos_y_normales(shape)
+        if triangulos:
+            volumen_total += calcular_volumen_malla(vertices, triangulos)
+
+    return volumen_total if volumen_total > 0 else None
+
+
 def buscar_valor_en_psets(psets, palabras_clave):
     for pset_name, properties in psets.items():
         for prop_name, value in properties.items():
@@ -683,6 +738,13 @@ def obtener_dimensiones(el, psets):
     shape = get_shape(el)  # una sola vez, se reusa para la cascada Y el volumen
     dims = _resolver_dimensiones_por_cascada(el, psets, shape)
 
+    # IfcStair suele ser un contenedor sin geometría propia. En ese caso la
+    # medida de volumen debe salir del vuelo y los descansos que lo componen,
+    # no de Largo×Ancho×Alto del elemento padre.
+    volumen_escalera = _volumen_componentes_escalera(el)
+    if volumen_escalera is not None:
+        dims = {**dims, "_vol_geom": volumen_escalera}
+
     if dims.get("_vol_geom") is None and shape is not None:
         vertices, triangles, _, _ = triangulos_y_normales(shape)
         if triangles:
@@ -970,27 +1032,29 @@ def _valor_no_negativo(valor):
     return v if v >= 0 else None
 
 
-def _iterar_propiedades_single_value(el, property_prefix=None):
-    """Itera las propiedades escalares que se guardan en la base."""
+def _iterar_propiedades_single_value(el):
+    """Itera propiedades escalares conservando su Property Set."""
     for rel in getattr(el, "IsDefinedBy", []):
         if not rel.is_a("IfcRelDefinesByProperties"):
             continue
         prop_def = rel.RelatingPropertyDefinition
         if not prop_def or not prop_def.is_a("IfcPropertySet"):
             continue
+        property_set = str(getattr(prop_def, "Name", "") or "").strip()
         for prop in getattr(prop_def, "HasProperties", []):
             if not (prop.is_a("IfcPropertySingleValue") and prop.NominalValue is not None):
                 continue
             nombre = getattr(prop, "Name", "").upper().strip()
-            if property_prefix and not nombre.startswith(property_prefix.upper()):
-                continue
             valor = prop.NominalValue.wrappedValue if hasattr(prop.NominalValue, "wrappedValue") else prop.NominalValue
-            yield nombre, valor
+            yield property_set, nombre, valor
 
 
-def extraer_propiedades_single_value(el, property_prefix=None):
-    """Devuelve las propiedades escalares del elemento, filtradas por prefijo."""
-    return dict(_iterar_propiedades_single_value(el, property_prefix))
+def extraer_propiedades_single_value(el):
+    """Devuelve propiedades escalares identificadas por Property Set y nombre."""
+    return {
+        f"{property_set}::{nombre}": valor
+        for property_set, nombre, valor in _iterar_propiedades_single_value(el)
+    }
 
 
 def extraer_metrados_revit_completo(el, property_prefix=None):
@@ -1003,17 +1067,9 @@ def extraer_metrados_revit_completo(el, property_prefix=None):
     no-negatividad, pero sigue siendo una adivinanza de texto).
 
     property_prefix (Fase 4, clasificación manual — ver classify.py):
-    cuando el proyecto está en modo 'manual', el cliente escribe a mano,
-    en cada elemento, las propiedades que a ÉL le importan (identificadas
-    por este prefijo de nombre) — separadas de lo que Revit exporta solo
-    (Pset_WallCommon, Qto_*, etc, que el usuario ni ve). Si se pasa un
-    prefijo, CUALQUIER IfcPropertySingleValue cuyo nombre no empiece con
-    él se descarta ACÁ MISMO, antes de entrar a "propiedades" (que
-    después alimenta 1:1 ifc_properties/columnas de plantilla, ver
-    normalize.py) y antes de competir en el fallback de texto — no solo
-    se ignora para el metrado, directamente no se captura como propiedad
-    del archivo. property_prefix=None (default) no cambia nada del
-    comportamiento de siempre (modo 'norma')."""
+    limita qué propiedades pueden aportar al fallback textual del metrado.
+    Todas las propiedades escalares se conservan para el catálogo IFC,
+    distinguiendo el Property Set para evitar colisiones de nombres."""
     metrados_tipados = {"lon": None, "area": None, "vol": None, "count": None, "weight": None}
     metrados_texto = {"lon": None, "area": None, "vol": None, "count": None, "weight": None}
     propiedades = {}
@@ -1061,9 +1117,10 @@ def extraer_metrados_revit_completo(el, property_prefix=None):
     CLAVES_PESO = ["WEIGHT", "PESO", "MASS"]
     CLAVES_CONTEO = ["COUNT", "CANTIDAD", "NUMBER"]
 
-    for nombre, valor in _iterar_propiedades_single_value(el, property_prefix):
-        propiedades[nombre] = valor
-
+    for property_set, nombre, valor in _iterar_propiedades_single_value(el):
+        propiedades[f"{property_set}::{nombre}"] = valor
+        if property_prefix and not nombre.startswith(property_prefix.upper()):
+            continue
         if _nombre_descalificado(nombre):
             continue  # posición/referencia/fase/etc — nunca una dimensión, sea cual sea CLAVES_*
 

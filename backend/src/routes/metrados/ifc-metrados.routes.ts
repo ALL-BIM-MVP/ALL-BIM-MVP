@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { uploadDryRunFile, uploadSingleFile } from '../../middlewares/upload.midleware.js';
+import { uploadDryRunFile, uploadIfcFile } from '../../middlewares/upload.midleware.js';
 import {
     classificationDryRunController, getIfcFileStatusController, processIfcMetradosController,
 } from '../../controllers/metrados/ifc-metrados.controller.js';
@@ -16,7 +16,7 @@ const router = Router();
 // Sin chequeo de rol de cuenta — el permiso real ('upload'/'process'
 // del módulo Metrados) se resuelve en processIfcMetradosService (Fase
 // 2, ver docs/roadmap-modulos-y-permisos.md).
-router.post('/:projectId/ifc-metrados/process', requireAuth, uploadSingleFile, processIfcMetradosController);
+router.post('/:projectId/ifc-metrados/process', requireAuth, uploadIfcFile, processIfcMetradosController);
 
 // "Muestra de estado de cantidad de elementos" (prototipo) — a nivel
 // de PROYECTO, no de un solo archivo, ver metrados-estado.models.ts.

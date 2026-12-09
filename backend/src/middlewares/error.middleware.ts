@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
+import multer from "multer";
 import { COMMON_ERRORS } from "../models/errors/common.errors.js";
 import { AppError } from "../models/errors/app-error.js";
 import { logger, serializeRequestForLog } from "../utils/logger.js";
@@ -7,6 +8,14 @@ export const errorHandler = ( err: unknown, req: Request, res: Response, next: N
 
     if (res.headersSent) {
         next(err);
+        return;
+    }
+
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+        res.status(413).json({
+            code: "FILE_TOO_LARGE",
+            message: "El archivo supera el límite permitido para este tipo de carga.",
+        });
         return;
     }
 

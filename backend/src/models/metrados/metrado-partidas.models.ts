@@ -168,9 +168,9 @@ export interface PartidaElementGroup {
     volume : number | null;
     weight : number | null;
     origen_metrado : string | null;
-    // metrado representativo (el que corresponde a la unidad de la
-    // partida) × element_count — el único valor que sí se multiplica
-    // por la cantidad de elementos del grupo.
+    // Suma del metrado de cada elemento del grupo, considerando su
+    // quantity cuando la partida no es por unidad. Para partidas 'und',
+    // quantity ya es el metrado unitario y no se vuelve a multiplicar.
     sub_total : number;
     // Valor representativo del grupo para cada columna de propiedad
     // pedida = la MODA entre los elementos del grupo (el valor no-nulo
@@ -321,11 +321,12 @@ const dimsKey = (row : PartidaElementRow) : string =>
 // por grupo son los de UN solo elemento representativo, NO la suma de
 // todos (sumarlos duplicaría el valor real — 9 barras de 2.14m no
 // sumaban "19.28m" de longitud, eso no significa nada). Lo único que sí
-// se multiplica por element_count es sub_total, y solo con el metrado
-// que corresponde a la unidad de la partida (m→run_length, m2→area,
-// m3→volume, kg→weight, und→quantity) — igual que en el Excel de
-// referencia. element_count en sí (el "Cant." real, ver
-// builtin_field_catalog) NO se multiplica por nada, es un conteo.
+// el subtotal suma, por cada elemento, el metrado correspondiente a la
+// unidad (m→run_length, m2→area, m3→volume, kg→weight, und→quantity)
+// multiplicado por quantity. En 'und', quantity ya es el metrado de
+// unidades y por eso se usa directamente, sin multiplicarlo otra vez.
+// element_count sigue siendo el número de elementos agrupados y se
+// incorpora naturalmente al sumar cada elemento del grupo.
 export const groupPartidaElements = (
     rows : PartidaElementRow[], groupBy : readonly GroupByField[], partidaUnit : string | null,
     propertyValuesByElement : PropertyValuesByElement = new Map(), propertyKeys : readonly string[] = []
@@ -344,7 +345,18 @@ export const groupPartidaElements = (
         const primero = rowsDelGrupo[0]!;
         const elementos = rowsDelGrupo.map((row) => toElementItem(row, propertyValuesByElement, propertyKeys));
         const representativo = elementos[0]!;
-        const valorMetrado = representativo[metradoKey] ?? 0;
+        const subtotal = elementos.reduce((total, elemento) => {
+            const valorMetrado = elemento[metradoKey];
+            if (typeof valorMetrado !== "number") return total;
+
+            // Para 'und', quantity es el valor de metrado (Und.), no un
+            // factor adicional. Para las demás unidades, quantity es la
+            // cantidad IFC que debe multiplicar el metrado geométrico.
+            const factorCantidad = partidaUnit === "und"
+                ? 1
+                : (elemento.quantity ?? 1);
+            return total + valorMetrado * factorCantidad;
+        }, 0);
 
         return {
             level_name: groupBy.includes("level_name") ? primero.level_name : null,
@@ -361,7 +373,7 @@ export const groupPartidaElements = (
             volume: representativo.volume,
             weight: representativo.weight,
             origen_metrado: representativo.origen_metrado,
-            sub_total: (valorMetrado as number) * elementos.length,
+            sub_total: subtotal,
             properties: modaProperties(elementos, propertyKeys),
             elements: elementos,
         };

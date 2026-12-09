@@ -227,7 +227,7 @@ export const getIfcProcessStatus = async (ifcFileId: string): Promise<IfcProcess
 
 export const pollIfcProcessStatus = async (
   ifcFileId: string,
-  { intervalMs = 2500, maxAttempts = 120 }: { intervalMs?: number; maxAttempts?: number } = {}
+  { intervalMs = 2500, maxAttempts = 360 }: { intervalMs?: number; maxAttempts?: number } = {}
 ): Promise<IfcProcessStatus> => {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const status = await getIfcProcessStatus(ifcFileId);
@@ -321,6 +321,10 @@ export const setClassificationConfig = async (
 
 export interface PartidaNode {
   partida_id: number;
+  /** IFC que originó esta partida cuando se muestra una vista federada. */
+  source_file_id?: string;
+  /** Todas las partidas de los IFC que se consolidaron en esta fila. */
+  source_partidas?: Array<{ source_file_id: string; partida_id: number }>;
   parent_id: number | null;
   code: string;
   description: string;
@@ -347,6 +351,8 @@ export type OrigenMetrado = 'tipado' | 'geometrico' | 'texto' | 'acero_diametro'
 export interface PartidaElementDetail {
   element_id: string;
   express_id: string;
+  /** IFC de origen; necesario para resolver IDs repetidos en una federación. */
+  source_file_id?: string;
   // GUID real del IFC — necesario para aislar este elemento cuando el
   // modelo cargó por Fragments (ahí los elementos se identifican con
   // un localId propio, sin relación con express_id, pero sí se puede
@@ -452,9 +458,11 @@ export interface ElementMetradoResult {
 
 export const getElementMetrado = async (
   ifcFileId: string,
-  expressId: number
+  expressId: number,
+  globalId?: string,
 ): Promise<ElementMetradoResult> => {
-  const response = await api.get(`/api/ifc-files/${ifcFileId}/elements/${expressId}/metrado`);
+  const query = globalId ? `?globalId=${encodeURIComponent(globalId)}` : '';
+  const response = await api.get(`/api/ifc-files/${ifcFileId}/elements/${expressId}/metrado${query}`);
   return response;
 };
 
@@ -532,8 +540,19 @@ export const classificationDryRun = async (
 // campo — nunca asumir que siempre está presente.
 export interface ElementoConjuntoProblema {
   elemento_conjunto: string;
+  elementos: Array<{
+    element_id: string;
+    ifc_file_id: number;
+    express_id: number;
+    global_id: string | null;
+  }>;
   repetidos: number | null;
+  recuento: number;
   faltantes?: string[];
+  coherencia?: {
+    estado: 'coherente' | 'incompleto' | 'inconsistente' | 'no_aplica';
+    detalle: string[];
+  };
 }
 
 export interface EstadoElementosResult {
@@ -542,6 +561,9 @@ export interface EstadoElementosResult {
   total_elementos_evaluados: number;
   elementos_conjunto_unicos: number;
   con_problemas: number;
+  recuento_formula: string[];
+  coherencia_formula: string[];
+  filas: ElementoConjuntoProblema[];
   resultados: ElementoConjuntoProblema[];
 }
 
@@ -582,7 +604,7 @@ export interface ElementoConjuntoConfigFull {
 
 export interface AvailableElementoConjuntoFields {
   builtin: { builtin_field: ElementoConjuntoBuiltinField; label: string }[];
-  ifc_properties: { property_set: string; property_name: string }[];
+  ifc_properties: { property_set: string | null; property_name: string }[];
 }
 
 // Input para el PUT — mismo shape que ElementoConjuntoFieldRow pero

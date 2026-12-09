@@ -106,7 +106,7 @@ def main():
     if args.dry_run:
         resultado = probar_ifc(args.ifc_path, classification_config)
     elif args.properties_only:
-        resultado = extraer_propiedades_ifc(args.ifc_path, classification_config)
+        resultado = extraer_propiedades_ifc(args.ifc_path)
     else:
         resultado = procesar_ifc(
             args.ifc_path,

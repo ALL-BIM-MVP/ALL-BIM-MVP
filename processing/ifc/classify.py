@@ -143,11 +143,10 @@ def clasificar_elementos(model, norma_index, hijos, property_prefix=None):
 
     property_prefix (Fase 4 — independiente del modo de clasificación,
     ver docs/roadmap-modulos-y-permisos.md): un proyecto puede clasificar
-    contra la norma Y filtrar sus propiedades capturadas por prefijo al
-    mismo tiempo. Cuando viene un prefijo, se lo pasa a
-    extraer_metrados_revit_completo (filtra la captura general de
-    propiedades) y decide la prioridad de metrado — texto-prefijado
-    primero si hay prefijo (hay algo "de confianza" escrito a mano),
+    contra la norma y limitar por prefijo qué propiedades participan en
+    el fallback textual del metrado. Todas las propiedades se conservan
+    para el catálogo IFC, con su Property Set. El prefijo también decide
+    la prioridad del metrado — texto-prefijado primero si hay prefijo,
     tipado primero si no (comportamiento de siempre)."""
     prioridad = "manual" if property_prefix else "norma"
     elementos = []
@@ -344,9 +343,9 @@ def clasificar_elementos_manual(model, config):
     config: dict con code_property_set/code_property_name (obligatorio),
     description_property_set/description_property_name (opcional),
     unit_property_set/unit_property_name (opcional), property_prefix
-    (Fase 4 — OPCIONAL, independiente del modo de clasificación: filtra
-    tanto la captura general de propiedades como el fallback de texto
-    del metrado cuando está presente, ver
+    (Fase 4 — OPCIONAL, independiente del modo de clasificación: limita
+    qué propiedades pueden alimentar el fallback textual del metrado;
+    todas se conservan para el catálogo IFC, ver
     extraction.extraer_metrados_revit_completo — sin prefijo, la
     clasificación manual igual funciona con los nombres exactos de
     código/descripción/unidad, solo que la prioridad de metrado no se
@@ -429,10 +428,9 @@ def probar_clasificacion_manual(model, config, max_ejemplos=15):
     filas de ejemplo (código/descripción/unidad + cuántos elementos
     comparten ese código) para que el usuario vea de un vistazo si el
     resultado tiene sentido. Si vino property_prefix, también cuenta
-    cuántas propiedades DISTINTAS (en cualquier Pset, de cualquier
-    elemento) empiezan con ese prefijo — mismo criterio que "¿esto
-    encuentra algo?", no una réplica exacta del filtro de captura real
-    (extraer_metrados_revit_completo)."""
+    cuántas propiedades distintas empiezan con ese prefijo. Este conteo
+    informa si existen propiedades configurables con ese nombre; no
+    implica que las demás propiedades se excluyan del catálogo IFC."""
     property_prefix = config.get("property_prefix")
     total = 0
     con_codigo = 0
